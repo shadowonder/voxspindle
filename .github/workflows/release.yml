@@ -38,7 +38,7 @@ jobs:
         run: test "$(uname -s)/$(uname -m)" = "Darwin/arm64"
       - name: Install the pinned Node.js and pnpm
         run: |
-          scripts/bootstrap-macos.sh
+          sh scripts/bootstrap-macos.sh
           echo "$PWD/.local/toolchain/node-v$(cat .node-version)/bin" >> "$GITHUB_PATH"
           echo "$PWD/.local/toolchain/pnpm-$(sed -n 's/.*"packageManager": "pnpm@\([0-9.]*\)".*/\1/p' package.json)/node_modules/.bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
