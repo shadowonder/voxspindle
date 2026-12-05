@@ -1,0 +1,27 @@
+{
+  "extends": [
+    "../tsconfig.base.json",
+    "./.hutch/devkit/tsconfig.json"
+  ],
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "allowImportingTsExtensions": true,
+    "types": [
+      "bun"
+    ],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ]
+  },
+  "include": [
+    "src",
+    "vite.config.mts",
+    "electrobun.config.ts",
+    "hutch.config.ts"
+  ]
+}

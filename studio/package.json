@@ -1,0 +1,29 @@
+{
+  "name": "@voxspindle/studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native VoxSpindle Studio with an Electrobun Host and React renderer.",
+  "type": "module",
+  "scripts": {
+    "host:prepare": "node scripts/host.mjs prepare",
+    "build": "pnpm host:prepare && vite build",
+    "typecheck": "pnpm host:prepare && tsc -p tsconfig.json",
+    "build:native": "pnpm build && node scripts/host.mjs build --env=dev",
+    "dev": "pnpm build && node scripts/host.mjs dev",
+    "smoke": "node scripts/host.mjs smoke",
+    "package": "pnpm build && node scripts/host.mjs build --env=stable"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "@voxspindle/library": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.3",
+    "electrobun": "2.0.7",
+    "vite": "8.4.0"
+  },
+  "license": "UNLICENSED"
+}

@@ -1,0 +1,44 @@
+# Private engineering knowledge and agent instructions
+/develop/
+/AGENTS.md
+**/AGENTS.md
+/.codex/
+/.claude/
+/CLAUDE.md
+**/CLAUDE.md
+/.agents/
+/.aws/
+/.cursor/
+/.cursorrules
+/.mcp.json
+/.gemini/
+# Generated native Host SDK/toolchain projections remain local
+**/.hutch/
+**/.cottontail-tmp/
+/studio/artifacts/
+**/GEMINI.md
+# Local user data; shareable defaults belong in resources/ only after review
+/workspace/
+/.local/
+/profiles/
+/blueprints/
+/projects/
+/audio/
+/cache/
+/logs/
+/credentials/
+/secrets/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# Dependencies, generated output and release artifacts
+node_modules/
+dist/
+build/
+out/
+coverage/
+*.tgz
+*.log
+.DS_Store

@@ -1,0 +1,35 @@
+{
+  "name": "voxspindle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": "^26.14.0"
+  },
+  "scripts": {
+    "build:library": "pnpm --filter @voxspindle/library build",
+    "build": "pnpm build:library && pnpm --filter @voxspindle/studio build",
+    "typecheck": "pnpm build:library && pnpm -r run typecheck",
+    "test": "pnpm build:library && node --test library/tests/*.test.mjs studio/tests/*.test.mjs",
+    "test:live": "pnpm build:library && VOXSPINDLE_LIVE_OUTPUT=${VOXSPINDLE_LIVE_OUTPUT:-workspace/m4-live} node --test --test-concurrency=1 library/tests/live/*.live.mjs",
+    "test:live:qwen": "pnpm build:library && VOXSPINDLE_LIVE_OUTPUT=${VOXSPINDLE_LIVE_OUTPUT:-workspace/m4-live} node --test --test-concurrency=1 library/tests/live/qwen-mlx.live.mjs",
+    "test:live:kokoro": "pnpm build:library && VOXSPINDLE_LIVE_OUTPUT=${VOXSPINDLE_LIVE_OUTPUT:-workspace/m4-live} node --test --test-concurrency=1 library/tests/live/kokoro.live.mjs",
+    "test:live:director": "pnpm build:library && VOXSPINDLE_LIVE_OUTPUT=${VOXSPINDLE_LIVE_OUTPUT:-workspace/m6-live} node --test --test-concurrency=1 library/tests/live/director.live.mjs",
+    "test:consumer": "pnpm build:library && node scripts/test-consumer.mjs",
+    "test:consumer:live": "VOXSPINDLE_CONSUMER_TTS=${VOXSPINDLE_CONSUMER_TTS:-http://127.0.0.1:8000/v1} VOXSPINDLE_EXAMPLE_OUTPUT=${VOXSPINDLE_EXAMPLE_OUTPUT:-workspace/m4-live/consumer} pnpm test:consumer",
+    "test:consumer:workspace": "VOXSPINDLE_CONSUMER_WORKSPACE=1 VOXSPINDLE_EXAMPLE_OUTPUT=${VOXSPINDLE_EXAMPLE_OUTPUT:-workspace/m5-live/consumer} pnpm test:consumer",
+    "test:consumer:director": "VOXSPINDLE_CONSUMER_DIRECTOR=1 VOXSPINDLE_EXAMPLE_OUTPUT=${VOXSPINDLE_EXAMPLE_OUTPUT:-workspace/m6-live/consumer} pnpm test:consumer",
+    "test:consumer:scripts": "VOXSPINDLE_CONSUMER_SCRIPTS=1 VOXSPINDLE_EXAMPLE_OUTPUT=${VOXSPINDLE_EXAMPLE_OUTPUT:-workspace/m7-live/consumer} pnpm test:consumer",
+    "test:consumer:providers": "VOXSPINDLE_CONSUMER_PROVIDERS=1 VOXSPINDLE_EXAMPLE_OUTPUT=${VOXSPINDLE_EXAMPLE_OUTPUT:-workspace/m4-live/consumer} pnpm test:consumer",
+    "studio:dev": "pnpm build:library && pnpm --filter @voxspindle/studio dev",
+    "studio:build": "pnpm build:library && pnpm --filter @voxspindle/studio build:native",
+    "studio:smoke": "pnpm studio:build && pnpm --filter @voxspindle/studio smoke",
+    "studio:smoke:live": "VOXSPINDLE_STUDIO_SMOKE_TTS=${VOXSPINDLE_STUDIO_SMOKE_TTS:-http://localhost:8000/v1} VOXSPINDLE_STUDIO_SMOKE_LLM=${VOXSPINDLE_STUDIO_SMOKE_LLM:-http://localhost:11434/v1} pnpm studio:smoke",
+    "package:local": "node scripts/package-local.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "license": "UNLICENSED"
+}

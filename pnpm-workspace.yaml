@@ -1,0 +1,9 @@
+packages:
+  - library
+  - studio
+
+# The pinned toolchain does not need dependency lifecycle scripts.
+onlyBuiltDependencies: []
+
+# Keep dependency storage with the optional local toolchain.
+storeDir: .local/store

@@ -1,0 +1,89 @@
+# VoxSpindle
+
+VoxSpindle turns text into multi-voice speech. You define voices once, assign them to any part of a text, and generate audio with speech models you run yourself or use online. Optionally, an LLM-based Director reads the text, finds who speaks each line, and adds performance direction.
+
+VoxSpindle consists of two parts:
+
+- **`@voxspindle/library`**: a headless TypeScript SDK for Node.js. Your applications use it to configure voices, compose Scripts and generate speech.
+- **VoxSpindle Studio**: a desktop app for macOS built entirely on the Library's public API. Studio is one consumer of the Library; you do not need Studio to use the SDK.
+
+## What you can do
+
+- **Read text with one voice**, from a sentence to a long chapter, split automatically for the service's input limits.
+- **Compose multi-voice audio by hand**: assign actors to sentences or any selected text, omit text, set pauses and pacing, generate, and regenerate single lines.
+- **Let Director assist**: one analysis proposes Characters and actors, keeps your own choices, and adds emotion and pacing where the voice can express them. Changing actors later needs no new analysis.
+- **Build a voice library**: use built-in speakers of supported models, or clone a voice from a reference recording. The recording is embedded in a portable Project file.
+- **Keep work in Workspaces**: Scripts, Characters and their Casting, Director Context, and every generated run.
+- **Connect other services** through built-in providers, or your own provider in code.
+
+## Requirements
+
+VoxSpindle does **not** include, install or host speech or language models. You need:
+
+| For | You need |
+|---|---|
+| Speech | A supported TTS service: a Qwen3-TTS server (CustomVoice and Base models), the MLX Audio server with Kokoro, a generic OpenAI-compatible speech API, a CosyVoice server or ElevenLabs. See [Providers and capabilities](docs/providers.md). |
+| Director (optional) | An OpenAI-compatible LLM service, such as OpenAI or a local server. Online services charge per request. |
+| Studio | macOS on Apple silicon (ARM64). |
+| Library | Node.js 26.14 or newer in the 26.x series, ES modules. |
+
+## Get Studio
+
+Version 0.1.0 is planned as a GitHub Release with the Studio app as a ZIP; it has not been published yet. Download `VoxSpindle-Studio-0.1.0-macos-arm64.zip`, extract it and open `VoxSpindle Studio.app`. There is no installer. This version is not signed with an Apple Developer ID or notarized; read [Installing VoxSpindle](docs/distribution.md) first. Then follow the [Studio user guide](docs/studio.md).
+
+## Install the Library
+
+The Library is distributed as a tarball with the release; it is not on the npm registry.
+
+```sh
+npm install ./voxspindle-library-0.1.0.tgz
+```
+
+Generate speech with a local Qwen3-TTS server:
+
+```ts
+import { createVoxSpindle } from "@voxspindle/library";
+
+const vox = await createVoxSpindle();
+try {
+  const config = vox.configurations.create({ name: "My voices" });
+  config.services.create({ id: "qwen", name: "Local Qwen3-TTS", kind: "tts", implementation: "qwen-mlx",
+    endpoint: "http://127.0.0.1:8000/v1", model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" });
+  config.voices.create({ id: "ryan", name: "Ryan", serviceId: "qwen", source: { type: "native", speaker: "Ryan" } });
+  config.presets.create({ id: "narrator", name: "Narrator", voiceId: "ryan", parameters: { language: "English" } });
+
+  const audio = await config.speech.generate({ presetId: "narrator", text: "Hello from VoxSpindle." });
+  await vox.audio.save(audio, "./hello.wav", { overwrite: true });
+  await config.save("./my-voices.vox", { overwrite: true });   // open it in Studio, or later with vox.configurations.open
+} finally {
+  await vox.close();
+}
+```
+
+Continue with the [SDK guide](docs/sdk.md): multi-actor Scripts, Director, Workspaces, reference voices and credentials.
+
+## Documentation
+
+- [Documentation overview](docs/README.md)
+- [Installing VoxSpindle](docs/distribution.md)
+- [Studio user guide](docs/studio.md)
+- [SDK guide](docs/sdk.md) and [API reference](docs/api.md)
+- [Providers and capabilities](docs/providers.md)
+- [Extending VoxSpindle](docs/extending.md)
+- [Files and portability](docs/files-and-portability.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Building from source](docs/development.md)
+
+## Known limitations
+
+- Studio is available for macOS on Apple silicon only. It is unsigned and not notarized, and it has no automatic updates.
+- The Library has been tested on macOS ARM64 only.
+- Speech quality, speaker attribution and how well instructions are followed depend on the models you use. Director's analysis can be wrong; review it.
+- Models differ in what they can express. For example, Qwen3-TTS CustomVoice takes delivery instructions but not speed, Kokoro takes speed but not instructions, and Qwen3-TTS Base takes neither. Director only uses what each voice supports.
+- The CosyVoice and ElevenLabs providers have been tested only against emulated APIs. OpenAI's hosted speech API has not been tested.
+- Scripts and runs are assembled as WAV. There is no MP3 export or audio editing beyond pauses and pacing.
+- Studio cannot load custom providers; they are available to SDK applications.
+
+## License
+
+No license has been granted yet. The package metadata says `UNLICENSED`. A public license will be chosen before the first public release.

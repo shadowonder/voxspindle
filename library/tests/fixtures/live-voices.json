@@ -1,0 +1,31 @@
+{
+  "comment": "M2 development test fixtures for live listening. Not production data.",
+  "service": {
+    "id": "local-tts",
+    "name": "Local Qwen3-TTS",
+    "kind": "tts",
+    "implementation": "openai-speech",
+    "endpoint": "http://localhost:8000/v1",
+    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+    "authentication": { "mode": "none" },
+    "timeoutMs": 600000,
+    "parameters": { "maxInputCharacters": 1000 }
+  },
+  "presets": [
+    { "id": "narrator", "name": "Narrator", "voice": "Uncle_Fu", "attributes": { "gender": "male", "age": "middle-aged", "timbre": "deep" },
+      "prompt": "用沉稳、低沉、自然的语气讲述一个奇幻故事。", "text": "narration" },
+    { "id": "young-male", "name": "Young Male", "voice": "Dylan", "attributes": { "gender": "male", "age": "young" },
+      "prompt": "用年轻、坚定、自然的语气说话。", "text": "comparison" },
+    { "id": "young-female", "name": "Young Female", "voice": "Serena", "attributes": { "gender": "female", "age": "young", "timbre": "soft" },
+      "prompt": "用温柔、清晰、略显活泼的声音说话。", "text": "comparison" },
+    { "id": "angry-female", "name": "Angry Female", "voice": "Vivian", "attributes": { "gender": "female", "personality": "angry" },
+      "prompt": "用愤怒、急促、情绪起伏明显的语气说话。", "text": "comparison" },
+    { "id": "gentle-female", "name": "Gentle Female", "voice": "Vivian", "attributes": { "gender": "female", "personality": "gentle" },
+      "prompt": "用平静、温柔、安慰他人的语气说话。", "text": "comparison" }
+  ],
+  "texts": {
+    "comparison": "你为什么现在才回来？我已经等了你很久了。",
+    "narration": "天气雾蒙蒙的，行人在街上匆匆忙忙，一个年轻人牵着小姑娘向远方走去。"
+  },
+  "language": "Chinese"
+}

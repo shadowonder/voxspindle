@@ -1,0 +1,32 @@
+// Local-only packaging. No upload, tag, signing credential or inference service access.
+import {execFileSync} from 'node:child_process';
+import {mkdirSync,readFileSync,writeFileSync,copyFileSync,readdirSync,statSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {resolve,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+const root=fileURLToPath(new URL('../',import.meta.url));
+const pkg=JSON.parse(readFileSync(join(root,'package.json')));
+const version=pkg.version;
+for(const part of ['library','studio']) if(JSON.parse(readFileSync(join(root,part,'package.json'))).version!==version)throw new Error('Package versions must equal root version');
+if(process.platform!=='darwin'||process.arch!=='arm64')throw new Error('Local Studio packaging is currently verified only on macOS ARM64');
+if(!process.env.npm_execpath)throw new Error('Use pnpm package:local');
+const run=(args,cwd=root)=>execFileSync(process.execPath,[process.env.npm_execpath,...args],{cwd,stdio:'inherit'});
+const out=resolve(process.argv[2]??join(root,'dist/releases',version));
+mkdirSync(out,{recursive:true});
+if(readdirSync(out).length)throw new Error('Artifact destination must be empty; use a new directory for another local build');
+run(['build:library']);run(['pack','--pack-destination',out],join(root,'library'));
+const tgz=join(out,`voxspindle-library-${version}.tgz`);
+const archive=execFileSync('tar',['-tzf',tgz],{encoding:'utf8'}).trim().split('\n');
+if(archive.some(f=>!/^package\/(?:dist\/.*\.(?:js|d\.ts)|package\.json|README\.md)$/.test(f)))throw new Error('Unexpected Library package contents');
+process.env.VOXSPINDLE_BUILD_ID = "local.voxspindle.studio.local";
+run(['--filter','@voxspindle/studio','package']);
+const app=join(root,'studio/build/standalone/VoxSpindle Studio.app');
+// Archive the complete postBuild payload, never Electrobun's self-extracting wrapper.
+execFileSync('/usr/bin/ditto',['-c','-k','--sequesterRsrc','--keepParent',app,join(out,`VoxSpindle-Studio-${version}-macos-arm64.zip`)]);
+copyFileSync(join(root,'docs/distribution.md'),join(out,'INSTALL.md'));
+mkdirSync(join(out,'examples'));for(const file of ['headless.ts','custom-provider.ts','scripts.ts','workspace.ts','director.ts'])copyFileSync(join(root,'examples',file),join(out,'examples',file));
+const names=readdirSync(out).filter(f=>f.endsWith('.tgz')||f.endsWith('.zip'));
+const records=names.map(name=>({name,bytes:statSync(join(out,name)).size,sha256:createHash('sha256').update(readFileSync(join(out,name))).digest('hex')}));
+writeFileSync(join(out,'SHA256SUMS'),records.map(x=>`${x.sha256}  ${x.name}`).join('\n')+'\n');
+writeFileSync(join(out,'artifacts.json'),JSON.stringify({version,platform:'macos-arm64',developerSigned:false,notarized:false,artifacts:records},null,2)+'\n');
+console.log(`Local artifacts: ${out}`);
