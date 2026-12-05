@@ -56,6 +56,8 @@ if (process.env.ELECTROBUN_BUILD_ENV !== 'dev' && os === 'win') {
   const app = join(destination, 'VoxSpindle Studio');
   rmSync(app, { recursive: true, force: true });
   cpSync(join(build, apps[0].name), app, { recursive: true, dereference: false });
+  // This folder is run directly; the installer's uninstaller is not distributed.
+  rmSync(join(app, 'Resources/uninstall'), { force: true });
   copyLicenses(join(app, 'Resources'));
   console.log(`Standalone production app folder retained: ${app}`);
 }

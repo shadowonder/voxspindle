@@ -101,7 +101,7 @@ try {
       check(item.signing?.signature === "ad-hoc" && item.signing.developerId === false && item.signing.notarized === false, "signing metadata");
       let gatekeeper;
       try { gatekeeper = run("spctl", ["--assess", "--type", "execute", "--verbose=2", bundle], { stdio: ["ignore", "pipe", "pipe"] }).trim() || "accepted"; }
-      catch (error) { gatekeeper = String(error.stderr ?? error.message).trim(); }
+      catch (error) { gatekeeper = String(error.stderr ?? error.message).trim().split(": ").pop(); }
       summary.checked.push({ name: item.name, studio: plist.CFBundleVersion, identifier: plist.CFBundleIdentifier, arch: "arm64",
         signature: "ad-hoc, valid (codesign --verify --deep --strict)", gatekeeper });
     } else if (item.platform === "windows-x64" && process.platform === "win32") {

@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   check:
-    name: Typecheck, test, build and packed-consumer check
+    name: Typecheck, test, build and packed-consumer check (macOS ARM64)
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -29,3 +29,25 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: pnpm test:consumer
+
+  windows:
+    name: Windows x64 Studio package and launch smoke test
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Install the pinned pnpm
+        run: |
+          $pnpm = (Get-Content package.json | ConvertFrom-Json).packageManager -replace '^pnpm@', ''
+          npm install -g "pnpm@$pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm package:local "$env:RUNNER_TEMP\windows" --studio-only
+      - run: node scripts/verify-release.mjs "$env:RUNNER_TEMP\windows" --launch
