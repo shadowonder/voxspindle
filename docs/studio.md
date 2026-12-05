@@ -16,20 +16,21 @@ Studio does not include speech or language models. It connects to speech (TTS) a
 
 ### What you need
 
-- A Mac with Apple silicon (macOS ARM64). Other platforms are not available yet.
+- A Mac with Apple silicon (macOS ARM64), or a Windows 11 x64 PC (Windows support is a preview; see [platform status](distribution.md#platform-status)).
 - At least one running **TTS service** that VoxSpindle supports, for example a local Qwen3-TTS server or the MLX Audio server with Kokoro. See [Providers and capabilities](providers.md) for supported services and what each model can do.
 - Optional: an **LLM service** for Director, such as OpenAI or a local OpenAI-compatible server. Writing, choosing voices and generating speech work without it.
 - Optional: [FFmpeg](https://ffmpeg.org/) if you want to use MP3, FLAC, OGG/Opus, M4A or AIFF recordings for reference voices. WAV recordings need nothing extra.
 
 ### Install and open Studio
 
-1. Download `VoxSpindle-Studio-<version>-macos-arm64.zip` (and `SHA256SUMS`) from the [Releases page](https://github.com/shadowonder/voxspindle/releases).
-2. Check the download: run `shasum -a 256 VoxSpindle-Studio-<version>-macos-arm64.zip` in the download folder and compare the result with the ZIP line in `SHA256SUMS`. You do not need to download the Library package to use Studio.
-3. Double-click the ZIP to extract `VoxSpindle Studio.app`, move it to a folder of your choice (for example Applications) and open it.
+1. From the [Releases page](https://github.com/shadowonder/voxspindle/releases), download the Studio ZIP for your computer (and `SHA256SUMS`): `VoxSpindle-Studio-<version>-macos-arm64.zip` for a Mac, `VoxSpindle-Studio-<version>-windows-x64.zip` for Windows. You do not need the Library package to use Studio.
+2. Check the download as described in [Check a download](distribution.md#check-a-download).
+3. **macOS:** double-click the ZIP to extract `VoxSpindle Studio.app`, move it to a folder of your choice (for example Applications) and open it.
+   **Windows:** right-click the ZIP, choose **Extract All…**, then run `VoxSpindle Studio\bin\launcher.exe` from the extracted folder. Keep the folder together.
 
-There is no installer, setup wizard or automatic update. To update later, replace the app with a newer one. Your Projects and Workspaces are separate files and folders and are not affected. To remove Studio, delete the app.
+There is no installer, setup wizard or automatic update. To update later, replace the app or folder with a newer one. Your Projects and Workspaces are separate files and folders and are not affected. To remove Studio, delete the app or folder.
 
-This version is **not signed with an Apple Developer ID and not notarized**, so macOS may refuse to open it at first. See [Installation](distribution.md#macos-security) before deciding how to proceed; do not turn off macOS security features.
+The macOS app is not signed with an Apple Developer ID and not notarized, and the Windows executables are not code-signed, so the system asks you to confirm the first start. See [macOS security](distribution.md#macos-security) and [Windows security](distribution.md#windows-security); do not turn off system security features.
 
 ### Projects and Workspaces
 
@@ -234,11 +235,11 @@ Deleting a Script keeps its saved audio. Removing a Workspace from Studio never 
 
 | Shortcut | Action |
 |---|---|
-| ⌘S (also Control-S on macOS) | Save what you are working on: the Project on Services, Voices, Director and Settings pages; the Script on the Script page (first save asks for a Workspace); open Character edits on Workspace pages. Voice Lab audio is saved only with **Save as a voice**. |
+| ⌘S or Control-S on macOS; Ctrl+S on Windows | Save what you are working on: the Project on Services, Voices, Director and Settings pages; the Script on the Script page (first save asks for a Workspace); open Character edits on Workspace pages. Voice Lab audio is saved only with **Save as a voice**. |
 | Option-Enter | In the Script text: open the actor menu for the selection or active sentence. |
-| ⌘Z / ⇧⌘Z outside the text area | Undo / redo actor changes. In the text area, they undo text edits. |
+| ⌘Z / ⇧⌘Z (Windows: Ctrl+Z / Ctrl+Shift+Z) outside the text area | Undo / redo actor changes. In the text area, they undo text edits. |
 | Escape | Close the actor menu or a dialog. |
-| ⌘C, ⌘X, ⌘V, ⌘A | Standard editing (Edit menu). |
+| ⌘C, ⌘X, ⌘V, ⌘A (Windows: Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+A) | Standard editing. |
 
 Pressing Save again while a save or dialog is open does nothing. Changes made in a Workspace (Characters, Casting, Context, runs) are written immediately; the Project needs Save.
 
@@ -250,12 +251,12 @@ When a service needs a key, choose under **Keep the credential**:
 
 | Option | Where the key is | Moving the Project to another computer |
 |---|---|---|
-| **Securely on this computer (recommended)** | The macOS Keychain on this Mac. The Project file stores only a reference. | Enter the key again on the other computer. |
+| **Securely on this computer (recommended)** | The macOS Keychain, or Windows Credential Manager. The Project file stores only a reference. | Enter the key again on the other computer. |
 | **In the project file, encrypted with a project password** | Inside the `.vox` file, encrypted. | Works anywhere with the password. Anyone with the file and password can use the key. |
-| **From an environment variable** | Not stored; Studio reads the variable you name (for example `OPENAI_API_KEY`) when it calls the service. | Set the variable on the other computer. Apps opened from the Finder may not see variables defined in a terminal profile. |
+| **From an environment variable** | Not stored; Studio reads the variable you name (for example `OPENAI_API_KEY`) when it calls the service. | Set the variable on the other computer. Apps opened from the Finder or File Explorer may not see variables defined only in a terminal session or profile. |
 
 Password protection is optional. A Project without keys stored in its file opens and saves without a password. Set or change the password in **Settings › Advanced › Password protection**. Never type keys into the endpoint URL.
 
 To move or share a Project, copy its `.vox` file: Services, Voices, Presets and reference recordings go with it. Workspace folders can be moved too. Open them with **Open workspace…** and the matching Project. More details: [Files and portability](files-and-portability.md).
 
-Studio remembers recent Projects (file locations and names only) in `~/Library/Application Support/VoxSpindle Studio/`.
+Studio remembers recent Projects (file locations and names only) in `~/Library/Application Support/VoxSpindle Studio/` on macOS and `%LOCALAPPDATA%\VoxSpindle Studio\` on Windows.

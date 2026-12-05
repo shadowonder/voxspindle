@@ -99,6 +99,8 @@ test("Host rejects unknown, malformed and path-carrying requests and foreign ses
   assert.equal((await call("snapshot")).error.code, "FORBIDDEN", "a newer connection invalidates the old session");
   assert.equal(second.snapshot.project.name, "Private");
   assert.equal(withoutPaths(`${folder}/x.vox changed; see http://127.0.0.1:8000/v1`), "x.vox changed; see http://127.0.0.1:8000/v1");
+  assert.equal(withoutPaths("C:\\Users\\Name\\Voices\\x.vox and \\\\server\\share\\y.vox; see https://example.com/v1"),
+    "x.vox and y.vox; see https://example.com/v1", "Windows paths are shortened too");
 });
 
 test("project manager: new, recent index, switch with unsaved guard, duplicate, export, save as, reveal, remove and relocate", async (t) => {

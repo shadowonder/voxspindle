@@ -8,26 +8,33 @@ VoxSpindle's own source code and documentation are licensed under the Apache Lic
 |---|---|
 | `voxspindle-library-<version>.tgz` | None. The Library has no runtime dependencies. |
 | `VoxSpindle-Studio-<version>-macos-arm64.zip` | The components listed below. Studio's `.app` includes this file and `LICENSE` in `Contents/Resources/`. |
+| `VoxSpindle-Studio-<version>-windows-x64.zip` | The components listed below. The `VoxSpindle Studio` folder includes this file and `LICENSE` in `Resources\`. |
 
 VoxSpindle includes no speech or language models, voices or recordings. Services, models and voices you connect to are governed by their own terms.
 
 ## Components redistributed in VoxSpindle Studio
 
+Paths are given for macOS (in `VoxSpindle Studio.app`) and for Windows (in the `VoxSpindle Studio` folder).
+
 | Component | Version | Where in the app | License |
 |---|---|---|---|
-| [Bun](https://bun.com) runtime | 1.4.4 | `Contents/MacOS/bun` | MIT; includes third-party code, see [Bun](#bun) |
-| [Electrobun](https://github.com/blackboardsh/electrobun) | 2.0.7 | `Contents/MacOS/launcher`, `libElectrobunCore.dylib`, `libNativeWrapper.dylib`, `libasar.dylib`, `bspatch`, `zig-zstd`; `Contents/Resources/main.js`, `preload-*.js`; the Electrobun API in `Contents/Resources/app/bun/index.js` | MIT |
-| [Zstandard](https://github.com/facebook/zstd), used by Electrobun's `bspatch` and `zig-zstd` helpers | not stated by Electrobun | `Contents/MacOS/bspatch`, `zig-zstd` | BSD-3-Clause (dual-licensed with GPLv2; used here under BSD) |
-| [React](https://react.dev), React DOM, Scheduler | 19.3.1, 19.3.1, 0.28.0 | `Contents/Resources/app/views/studio/assets/*.js` | MIT |
-| [Vite](https://vite.dev) module-preload helper | 8.4.0 | `Contents/Resources/app/views/studio/assets/*.js` | MIT |
+| [Bun](https://bun.com) runtime | 1.4.4 | macOS: `Contents/MacOS/bun`; Windows: `bin\bun.exe` | MIT; includes third-party code, see [Bun](#bun) |
+| [Electrobun](https://github.com/blackboardsh/electrobun) | 2.0.7 | macOS: `Contents/MacOS/launcher`, `libElectrobunCore.dylib`, `libNativeWrapper.dylib`, `libasar.dylib`, `bspatch`, `zig-zstd`; Windows: `bin\launcher.exe`, `ElectrobunCore.dll`, `libNativeWrapper.dll`, `libasar.dll`, `bspatch.exe`, `zig-zstd.exe`; both: `main.js`, `preload-*.js` in the resources folder and the Electrobun API in `app/bun/index.js` | MIT |
+| [Chromium Embedded Framework](https://github.com/chromiumembedded/cef) C++ wrapper (`libcef_dll_wrapper`), compiled into Electrobun's native wrapper | 156.0.7 (Electrobun 2.0.7's CEF version) | macOS: `libNativeWrapper.dylib`; Windows: `bin\libNativeWrapper.dll` | BSD-3-Clause |
+| Microsoft Edge WebView2 SDK static loader, compiled into Electrobun's Windows native wrapper | not stated by Electrobun | Windows: `bin\libNativeWrapper.dll` | Microsoft WebView2 SDK license (BSD-style), below |
+| [Zstandard](https://github.com/facebook/zstd), used by Electrobun's `bspatch` and `zig-zstd` helpers | not stated by Electrobun | macOS: `Contents/MacOS/bspatch`, `zig-zstd`; Windows: `bin\bspatch.exe`, `zig-zstd.exe` | BSD-3-Clause (dual-licensed with GPLv2; used here under BSD) |
+| [React](https://react.dev), React DOM, Scheduler | 19.3.1, 19.3.1, 0.28.0 | `app/views/studio/assets/*.js` in the resources folder | MIT |
+| [Vite](https://vite.dev) module-preload helper | 8.4.0 | `app/views/studio/assets/*.js` in the resources folder | MIT |
 
-The app uses macOS's own WebKit (WKWebView) to display its interface; WebKit is part of macOS and is not included.
+Only the CEF wrapper code is included. The Chromium browser engine itself (`libcef`) is not included: Studio does not use it.
+
+On macOS the app displays its interface with macOS's own WebKit (WKWebView); WebKit is part of macOS and is not included. On Windows it uses the Microsoft Edge WebView2 Runtime that is part of Windows 11; the runtime is not included.
 
 ## Bun
 
 Bun itself is MIT-licensed. Bun statically links JavaScriptCore (and WebKit), which is licensed under the GNU Lesser General Public License version 2 (LGPL-2); the files of WebCore from WebKit are also LGPL-2. Bun also links tinycc (LGPL-2.1) and other libraries under MIT, BSD, Apache-2.0, zlib and ICU licenses. Bun's licensing page lists every component and its license: <https://bun.com/docs/project/licensing>.
 
-VoxSpindle Studio redistributes the unmodified `bun` executable as a separate file. As the LGPL permits, you may replace `Contents/MacOS/bun` with a Bun build you made from modified sources. The source code is available here:
+VoxSpindle Studio redistributes the unmodified `bun` executable (`bun.exe` on Windows) as a separate file. As the LGPL permits, you may replace `Contents/MacOS/bun` (Windows: `bin\bun.exe`) with a Bun build you made from modified sources. The source code is available here:
 
 - Bun: <https://github.com/oven-sh/bun>
 - Bun's version of WebKit/JavaScriptCore: <https://github.com/oven-sh/webkit>
@@ -113,6 +120,72 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### Chromium Embedded Framework (BSD-3-Clause)
+
+```text
+Copyright (c) 2008-2020 Marshall A. Greenblatt. Portions Copyright (c)
+2006-2009 Google Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the name Chromium Embedded
+Framework nor the names of its contributors may be used to endorse
+or promote products derived from this software without specific prior
+written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Microsoft Edge WebView2 SDK
+
+```text
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ### Zstandard (BSD-3-Clause)

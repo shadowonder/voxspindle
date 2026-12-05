@@ -40,7 +40,7 @@ Earlier versions let you edit Director's prompts as "Prompt Templates". That fea
 
 | Kind | Reference | Where the value is | On another computer |
 |---|---|---|---|
-| On this computer (Studio default) | `local:NAME` | The operating-system credential store (macOS Keychain) of the computer where it was entered | Not available: enter the key again in **Services**. SDK applications cannot read these unless they implement their own resolver. |
+| On this computer (Studio default) | `local:NAME` | The operating-system credential store (macOS Keychain, Windows Credential Manager) of the computer where it was entered | Not available: enter the key again in **Services**. SDK applications cannot read these unless they implement their own resolver. |
 | Environment variable | `env:NAME` | Not stored; read from the environment when a request is sent (Studio: its own environment; SDK: your `secretResolver`) | Define the same variable there |
 | In the project file | `stored:NAME` | Encrypted inside the `.vox` file | Works with the project password |
 | Your own scheme (SDK) | `scheme:name` | Wherever your `secretResolver` looks | Your application decides |

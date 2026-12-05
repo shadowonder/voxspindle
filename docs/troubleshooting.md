@@ -125,11 +125,25 @@ The file is damaged or was written by a newer VoxSpindle. It is never deleted or
 
 **macOS does not open VoxSpindle Studio**
 
-This version is not signed with an Apple Developer ID or notarized. See [macOS security](distribution.md#macos-security). Do not disable Gatekeeper or other macOS protections.
+The app is not signed with an Apple Developer ID or notarized, so macOS blocks the first start until you approve it. See [macOS security](distribution.md#macos-security). Do not disable Gatekeeper or other macOS protections.
 
-**The app does not start on an Intel Mac, Windows or Linux**
+**macOS says "VoxSpindle Studio" is damaged and can't be opened**
 
-Only macOS on Apple silicon (ARM64) is provided and tested.
+Pre-releases up to `0.1.0-dev.2` lack the app-level signature. Delete that app and download a newer release. If a newer release shows this, check the download's checksum; the file may be incomplete.
+
+**Windows shows "Windows protected your PC"**
+
+The executables are not code-signed. See [Windows security](distribution.md#windows-security).
+
+**Nothing happens, or an error appears, when starting `launcher.exe` on Windows**
+
+- Extract the whole ZIP first, and start `launcher.exe` from the extracted `VoxSpindle Studio\bin` folder. It needs the other files in `bin` and the `Resources` folder.
+- Studio needs Microsoft Edge WebView2, which is part of Windows 11. On other Windows versions, install the WebView2 Runtime from Microsoft.
+- Windows support is a preview and has not yet been tested by people on a Windows desktop. Please report what you see.
+
+**The app does not start on an Intel Mac, Windows on ARM or Linux**
+
+Studio is provided for macOS on Apple silicon and Windows x64 only.
 
 **`npm install` warns about an unsupported engine, or the import fails**
 

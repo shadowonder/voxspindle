@@ -57,9 +57,12 @@ export function createAudioDecoder(options: AudioDecoderOptions = {}): AudioDeco
   let located: Promise<Tool | { reason: string }> | undefined;
   const locate = () => located ??= (async () => {
     if (options.ffmpeg === false) return { reason: "External decoding is disabled in this Library context" };
+    // Windows executables carry the .exe extension; the fixed locations are Unix ones.
     const candidates = options.ffmpeg ? [options.ffmpeg]
-      : [...(process.env.PATH ?? "").split(delimiter).filter(Boolean).map((folder) => join(folder, "ffmpeg")),
-        "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"];
+      : process.platform === "win32"
+        ? (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((folder) => join(folder, "ffmpeg.exe"))
+        : [...(process.env.PATH ?? "").split(delimiter).filter(Boolean).map((folder) => join(folder, "ffmpeg")),
+          "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"];
     for (const path of candidates) {
       if (!(await executable(path))) continue;
       try {

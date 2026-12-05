@@ -26,12 +26,12 @@ VoxSpindle does **not** include, install or host speech or language models. You 
 |---|---|
 | Speech | A supported TTS service: a Qwen3-TTS server (CustomVoice and Base models), the MLX Audio server with Kokoro, a generic OpenAI-compatible speech API, a CosyVoice server or ElevenLabs. See [Providers and capabilities](docs/providers.md). |
 | Director (optional) | An OpenAI-compatible LLM service, such as OpenAI or a local server. Online services charge per request. |
-| Studio | macOS on Apple silicon (ARM64). |
+| Studio | macOS on Apple silicon (ARM64), or Windows 11 x64 (preview). |
 | Library | Node.js 26.14 or newer in the 26.x series, ES modules. |
 
 ## Get Studio
 
-Download `VoxSpindle-Studio-<version>-macos-arm64.zip` from the [Releases page](https://github.com/shadowonder/voxspindle/releases), extract it and open `VoxSpindle Studio.app`. There is no installer. This version is not signed with an Apple Developer ID or notarized; read [Installing VoxSpindle](docs/distribution.md) first. Then follow the [Studio user guide](docs/studio.md).
+Download the Studio ZIP for your computer from the [Releases page](https://github.com/shadowonder/voxspindle/releases): `VoxSpindle-Studio-<version>-macos-arm64.zip` for macOS (extract it and open `VoxSpindle Studio.app`) or `VoxSpindle-Studio-<version>-windows-x64.zip` for Windows (extract it and run `VoxSpindle Studio\bin\launcher.exe`). There is no installer. The apps are not signed with an Apple Developer ID or a Windows code-signing certificate, so the system asks you to confirm the first start; read [Installing VoxSpindle](docs/distribution.md) first. Then follow the [Studio user guide](docs/studio.md).
 
 ## Install the Library
 
@@ -82,7 +82,7 @@ Every change to `main` is built, checked and published automatically as a **pre-
 
 ## Known limitations
 
-- Studio is available for macOS on Apple silicon only. It is unsigned and not notarized, and it has no automatic updates.
+- Studio is available for macOS on Apple silicon and, as a preview not yet tested by people on a Windows desktop, Windows 11 x64. The macOS app is ad-hoc signed but not Developer ID signed or notarized; the Windows executables are not code-signed. There are no automatic updates.
 - The Library has been tested on macOS ARM64 only.
 - Speech quality, speaker attribution and how well instructions are followed depend on the models you use. Director's analysis can be wrong; review it.
 - Models differ in what they can express. For example, Qwen3-TTS CustomVoice takes delivery instructions but not speed, Kokoro takes speed but not instructions, and Qwen3-TTS Base takes neither. Director only uses what each voice supports.

@@ -15,7 +15,7 @@ For people who want to build, test or package VoxSpindle themselves. Using the r
 
 ## Toolchain
 
-The project pins Node.js **26.14.0** (`.node-version`) and pnpm **10.34.9** (`packageManager` in `package.json`). Studio builds and native checks require macOS on Apple silicon with a graphical session.
+The project pins Node.js **26.14.0** (`.node-version`) and pnpm **10.34.9** (`packageManager` in `package.json`). Studio builds for macOS require macOS on Apple silicon; Studio builds for Windows require Windows x64. The native end-to-end smoke (`pnpm studio:smoke`) runs only on macOS with a graphical session.
 
 On macOS ARM64, `./dev.sh` finds the pinned tools, or downloads them into `.local/toolchain/` with checksum verification (`scripts/bootstrap-macos.sh`). It then installs dependencies from the lockfile and starts Studio in development mode. The bootstrap changes no system configuration. On other platforms, install the pinned versions with your version manager.
 
@@ -31,6 +31,8 @@ pnpm studio:build       # native Studio build
 pnpm studio:smoke       # drives the native Studio end to end against local fixture servers
 pnpm package:local      # release files under dist/releases/<version>/ (see docs/distribution.md)
 ```
+
+`pnpm package:local` builds the Library tarball and the Studio ZIP for the platform it runs on: macOS ARM64 or Windows x64. On Windows, `pnpm package:local <folder> --studio-only` builds only the Studio ZIP. `node scripts/verify-release.mjs <folder>` checks the files it can on the current platform; on Windows, `--launch` also starts the extracted app for 30 seconds and stops it.
 
 `pnpm test`, `pnpm test:consumer` and `pnpm studio:smoke` need no inference service, network access or credentials.
 
@@ -71,12 +73,14 @@ Generated output goes to the ignored `workspace/` folder by default. Live checks
 
 ## Continuous integration and releases
 
-Two GitHub Actions workflows run on GitHub-hosted macOS ARM64 runners with the pinned toolchain (`scripts/bootstrap-macos.sh`). Neither uses credentials, inference services or models.
+Two GitHub Actions workflows run on GitHub-hosted runners with the pinned Node.js and pnpm: macOS ARM64 (`macos-15`, via `scripts/bootstrap-macos.sh`) and Windows x64 (`windows-2025`). Neither uses credentials, inference services or models.
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| [`ci.yml`](../.github/workflows/ci.yml) | Pull requests | `pnpm install --frozen-lockfile`, `typecheck`, `test`, `build`, `test:consumer`. Read-only; publishes nothing. |
-| [`release.yml`](../.github/workflows/release.yml) | Every push to `main`; by hand for a stable release | The same checks, then `pnpm package:local`, `scripts/verify-release.mjs` and `scripts/release-notes.mjs`. A separate job, the only one with write access, publishes the files with `scripts/publish-release.mjs`. |
+| [`ci.yml`](../.github/workflows/ci.yml) | Pull requests | macOS: `pnpm install --frozen-lockfile`, `typecheck`, `test`, `build`, `test:consumer`. Windows: `test`, then package the Windows Studio, verify it and start it for 30 seconds. Read-only; publishes nothing. |
+| [`release.yml`](../.github/workflows/release.yml) | Every push to `main`; by hand for a stable release | One job resolves the version. The macOS job runs the checks, builds the Library and the macOS Studio and verifies them. The Windows job runs the tests, builds the Windows Studio, verifies it and starts it for 30 seconds. Only when both succeed does a separate job, the only one with write access, combine the files (`scripts/release-assemble.mjs`), write the release notes and publish with `scripts/publish-release.mjs`. |
+
+The macOS app is signed ad hoc during the build (`studio/scripts/standalone.mjs`), after every change to it. It is not signed with a Developer ID and not notarized. The Windows executables are not code-signed. `artifacts.json` records this for each file.
 
 Versions:
 
@@ -88,7 +92,7 @@ Publication assembles a draft release, checks the uploaded files' sizes and chec
 
 ## Studio data during development
 
-Studio keeps its recent-project list in `~/Library/Application Support/VoxSpindle Studio/` (override with `VOXSPINDLE_STUDIO_DATA`) and keys in the macOS Keychain. The native smoke uses its own isolated data folder and credential-service name.
+Studio keeps its recent-project list in `~/Library/Application Support/VoxSpindle Studio/` on macOS or `%LOCALAPPDATA%\VoxSpindle Studio\` on Windows (override with `VOXSPINDLE_STUDIO_DATA`), and keys in the macOS Keychain or Windows Credential Manager. The native smoke uses its own isolated data folder and credential-service name.
 
 ## Licensing
 

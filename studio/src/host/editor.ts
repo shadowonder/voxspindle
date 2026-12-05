@@ -47,7 +47,10 @@ function failure(code: ErrorCode, message: string, issues: Issue[] = []): Respon
 
 /** Error text may embed absolute paths from the Library; the renderer only ever sees file names. */
 export function withoutPaths(message: string): string {
-  return message.replace(/(?<![:/\w.])(?:\/[^/\s"'`]+)+\/([^/\s"'`]+)/g, "$1");
+  return message
+    // Windows drive and UNC paths, with either separator.
+    .replace(/(?<![\w.])(?:[A-Za-z]:|\\\\[^\\/\s"'`]+)(?:[\\/][^\\/\s"'`]+)*[\\/]([^\\/\s"'`]+)/g, "$1")
+    .replace(/(?<![:/\w.])(?:\/[^/\s"'`]+)+\/([^/\s"'`]+)/g, "$1");
 }
 
 function asFailure(cause: unknown): Response {
