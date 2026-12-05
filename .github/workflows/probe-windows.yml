@@ -1,0 +1,65 @@
+# Temporary diagnostics on a non-main branch: Windows build layout and launch behavior. Not merged into main.
+name: Probe Windows
+on:
+  push:
+    branches: [probe/windows-layout]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Toolchain
+        run: |
+          npm install -g pnpm@10.34.9
+          "arch=$env:PROCESSOR_ARCHITECTURE node=$(node --version) pnpm=$(pnpm --version) os=$([System.Environment]::OSVersion.VersionString)" | Tee-Object probe-env.txt
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty pv | ForEach-Object { "webview2=$_" } | Tee-Object -Append probe-env.txt
+      - name: Install
+        run: pnpm install --frozen-lockfile *> probe-install.txt; "exit=$LASTEXITCODE" | Add-Content probe-install.txt
+      - name: Package Studio
+        continue-on-error: true
+        run: |
+          pnpm build:library *> probe-build.txt
+          pnpm --filter @voxspindle/studio package *>> probe-build.txt
+          "exit=$LASTEXITCODE" | Add-Content probe-build.txt
+      - name: Layout
+        if: always()
+        run: |
+          if (Test-Path studio/build) { Get-ChildItem -Recurse -File studio/build | ForEach-Object { "{0} {1}" -f $_.FullName.Substring((Resolve-Path studio/build).Path.Length), $_.Length } | Select-Object -First 400 | Set-Content probe-layout.txt }
+          if (Test-Path studio/artifacts) { Get-ChildItem -Recurse -File studio/artifacts | ForEach-Object { "artifact {0} {1}" -f $_.Name, $_.Length } | Add-Content probe-layout.txt }
+      - name: Launch smoke
+        if: always()
+        run: |
+          $exe = Get-ChildItem -Recurse -File studio/build -Include *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'launcher' -and $_.FullName -notmatch 'self-extract|Setup' } | Select-Object -First 1
+          "exe=$($exe.FullName)" | Set-Content probe-launch.txt
+          if ($exe) {
+            $p = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardOutput launch-out.txt -RedirectStandardError launch-err.txt
+            Start-Sleep -Seconds 25
+            "alive=$(-not $p.HasExited) exitcode=$(if ($p.HasExited) { $p.ExitCode })" | Add-Content probe-launch.txt
+            Get-Process | Where-Object { $_.ProcessName -match 'launcher|bun|msedgewebview2|VoxSpindle' } | ForEach-Object { "proc $($_.ProcessName) $($_.Id) $($_.MainWindowTitle)" } | Add-Content probe-launch.txt
+            Get-ChildItem -Recurse -File "$env:APPDATA","$env:LOCALAPPDATA" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'voxspindle|VoxSpindle' } | Select-Object -First 30 | ForEach-Object { "data $($_.FullName)" } | Add-Content probe-launch.txt
+            Get-Process | Where-Object { $_.ProcessName -match 'launcher|bun' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+      - name: Report
+        if: always()
+        run: |
+          function Note($title, $file, $lines) {
+            if (Test-Path $file) { $t = (Get-Content $file -Tail $lines) -join "`n"; if ($t.Length -gt 3800) { $t = $t.Substring($t.Length - 3800) }; Write-Output ("::notice title=$title::" + ($t -replace '%','%25' -replace "`r",'' -replace "`n",'%0A')) }
+          }
+          Note env probe-env.txt 10
+          Note install probe-install.txt 8
+          Note build probe-build.txt 40
+          Note layout-a probe-layout.txt 400
+          Note launch probe-launch.txt 40
+          Note launch-out launch-out.txt 30
+          Note launch-err launch-err.txt 30
