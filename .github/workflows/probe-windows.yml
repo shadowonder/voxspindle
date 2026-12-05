@@ -1,0 +1,49 @@
+# Temporary diagnostics on a non-main branch. Not merged into main.
+name: Probe Windows
+on:
+  push:
+    branches: [probe/windows-2]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - run: npm install -g pnpm@10.34.9
+      - run: pnpm install --frozen-lockfile
+      - name: Tests on Windows (diagnostic)
+        continue-on-error: true
+        run: |
+          pnpm test *> probe-test.txt
+          "exit=$LASTEXITCODE" | Add-Content probe-test.txt
+      - name: Package and verify
+        continue-on-error: true
+        run: |
+          node scripts/release-version.mjs apply 0.1.0-dev.999 *> probe-package.txt
+          pnpm package:local "$env:RUNNER_TEMP\win" --studio-only *>> probe-package.txt
+          "package-exit=$LASTEXITCODE" | Add-Content probe-package.txt
+          node scripts/verify-release.mjs "$env:RUNNER_TEMP\win" --launch *> probe-verify.txt
+          "verify-exit=$LASTEXITCODE" | Add-Content probe-verify.txt
+          if (Test-Path studio/build/standalone) { Get-ChildItem -Recurse -File studio/build/standalone | ForEach-Object { "{0} {1}" -f $_.FullName.Substring((Resolve-Path studio/build/standalone).Path.Length), $_.Length } | Set-Content probe-layout.txt }
+          if (Test-Path studio/build/postbuild-layout.txt) { Get-Content studio/build/postbuild-layout.txt | Add-Content probe-layout.txt }
+      - name: Report
+        if: always()
+        run: |
+          function Note($title, $file, $lines, $filter) {
+            if (Test-Path $file) { $c = Get-Content $file; if ($filter) { $c = $c | Select-String -Pattern $filter | ForEach-Object { $_.Line } }; $t = ($c | Select-Object -Last $lines) -join "`n"; if ($t.Length -gt 3800) { $t = $t.Substring($t.Length - 3800) }; Write-Output ("::notice title=$title::" + ($t -replace '%','%25' -replace "`r",'' -replace "`n",'%0A')) }
+          }
+          Note test-summary probe-test.txt 12 '^(ℹ|# )(tests|pass|fail)|exit='
+          Note test-failures probe-test.txt 60 'not ok|Error|error:|expected|actual|\.mjs:\d+'
+          Note package probe-package.txt 25 $null
+          Note verify probe-verify.txt 60 $null
+          Note layout probe-layout.txt 70 $null
