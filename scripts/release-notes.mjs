@@ -11,7 +11,8 @@ const repository = process.env.GITHUB_REPOSITORY ?? "shadowonder/voxspindle";
 const previous = git("describe", "--tags", "--abbrev=0", "--match", "v*", `${commit}^`);
 const changes = git("log", "--no-merges", "--max-count=30", "--format=- %s (%h)", previous ? `${previous}..${commit}` : commit);
 const prerelease = version.includes("-");
-const library = artifacts.find((item) => item.name.endsWith(".tgz")).name;
+const name = (kind, platform) => artifacts.find((item) => item.kind === kind && (!platform || item.platform === platform))?.name;
+const library = name("library");
 
 writeFileSync(join(dir, "RELEASE_NOTES.md"), `${prerelease
   ? `Automatic pre-release build **${version}** of \`main\`. Pre-releases are for testing; they are not stable releases.`
@@ -23,9 +24,10 @@ Built from commit [\`${commit.slice(0, 12)}\`](https://github.com/${repository}/
 |---|---:|---|
 ${artifacts.map((item) => `| \`${item.name}\` | ${(item.bytes / 1048576).toFixed(1)} MiB | \`${item.sha256}\` |`).join("\n")}
 
-- **Studio** (macOS on Apple silicon): extract the ZIP and open \`VoxSpindle Studio.app\`. The app is not signed with an Apple Developer ID and not notarized; read \`INSTALL.md\` first.
+- **Studio for macOS** (Apple silicon): extract \`${name("studio", "macos-arm64")}\` and open \`VoxSpindle Studio.app\`. The app has an ad-hoc signature only: it is not signed with an Apple Developer ID and not notarized, so macOS blocks the first launch until you approve the app; see \`INSTALL.md\` first.
+- **Studio for Windows** (x64, Windows 11): extract \`${name("studio", "windows-x64")}\` and run \`VoxSpindle Studio\\bin\\launcher.exe\`. Keep the extracted folder together. The executables are not code-signed, so Windows SmartScreen may warn; see \`INSTALL.md\`.
 - **Library**: \`npm install https://github.com/${repository}/releases/download/v${version}/${library}\`, or download the file and \`npm install ./${library}\`.
-- Check downloads with \`shasum -a 256 -c SHA256SUMS\`. VoxSpindle does not include speech or language models; see the documentation for supported services.
+- Check downloads against \`SHA256SUMS\`. VoxSpindle does not include speech or language models; see the documentation for supported services.
 
 ${changes ? `Changes${previous ? ` since ${previous}` : ""}:\n\n${changes}\n` : ""}`);
 console.log(readFileSync(join(dir, "RELEASE_NOTES.md"), "utf8"));
