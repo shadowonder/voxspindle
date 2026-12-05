@@ -33,9 +33,10 @@ This guide explains the concepts and walks through complete, working programs. T
 The Library is distributed as a release tarball, not on the npm registry. Install it (see [Installation](distribution.md#install-from-the-tarball)):
 
 ```sh
-npm install ./voxspindle-library-0.1.0.tgz
+npm install https://github.com/shadowonder/voxspindle/releases/download/v<version>/voxspindle-library-<version>.tgz
+npm install ./voxspindle-library-<version>.tgz        # a downloaded file
 # or
-pnpm add ./voxspindle-library-0.1.0.tgz
+pnpm add ./voxspindle-library-<version>.tgz
 ```
 
 The examples below assume a [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) server with the OpenAI-style speech API at `http://127.0.0.1:8000/v1`, serving `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` (and `Qwen/Qwen3-TTS-12Hz-1.7B-Base` for reference voices). Change the endpoint, provider and model for your own service.

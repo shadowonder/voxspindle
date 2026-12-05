@@ -23,8 +23,8 @@ Studio does not include speech or language models. It connects to speech (TTS) a
 
 ### Install and open Studio
 
-1. Download `VoxSpindle-Studio-0.1.0-macos-arm64.zip` (and `SHA256SUMS`) from the VoxSpindle release.
-2. Check the download: run `shasum -a 256 VoxSpindle-Studio-0.1.0-macos-arm64.zip` in the download folder and compare the result with the ZIP line in `SHA256SUMS`. You do not need to download the Library package to use Studio.
+1. Download `VoxSpindle-Studio-<version>-macos-arm64.zip` (and `SHA256SUMS`) from the [Releases page](https://github.com/shadowonder/voxspindle/releases).
+2. Check the download: run `shasum -a 256 VoxSpindle-Studio-<version>-macos-arm64.zip` in the download folder and compare the result with the ZIP line in `SHA256SUMS`. You do not need to download the Library package to use Studio.
 3. Double-click the ZIP to extract `VoxSpindle Studio.app`, move it to a folder of your choice (for example Applications) and open it.
 
 There is no installer, setup wizard or automatic update. To update later, replace the app with a newer one. Your Projects and Workspaces are separate files and folders and are not affected. To remove Studio, delete the app.

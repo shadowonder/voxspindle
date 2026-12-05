@@ -1,5 +1,7 @@
 # VoxSpindle
 
+[![Release build](https://github.com/shadowonder/voxspindle/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/shadowonder/voxspindle/actions/workflows/release.yml)
+
 VoxSpindle turns text into multi-voice speech. You define voices once, assign them to any part of a text, and generate audio with speech models you run yourself or use online. Optionally, an LLM-based Director reads the text, finds who speaks each line, and adds performance direction.
 
 VoxSpindle consists of two parts:
@@ -29,14 +31,14 @@ VoxSpindle does **not** include, install or host speech or language models. You 
 
 ## Get Studio
 
-Version 0.1.0 is planned as a GitHub Release with the Studio app as a ZIP; it has not been published yet. Download `VoxSpindle-Studio-0.1.0-macos-arm64.zip`, extract it and open `VoxSpindle Studio.app`. There is no installer. This version is not signed with an Apple Developer ID or notarized; read [Installing VoxSpindle](docs/distribution.md) first. Then follow the [Studio user guide](docs/studio.md).
+Download `VoxSpindle-Studio-<version>-macos-arm64.zip` from the [Releases page](https://github.com/shadowonder/voxspindle/releases), extract it and open `VoxSpindle Studio.app`. There is no installer. This version is not signed with an Apple Developer ID or notarized; read [Installing VoxSpindle](docs/distribution.md) first. Then follow the [Studio user guide](docs/studio.md).
 
 ## Install the Library
 
-The Library is distributed as a tarball with the release; it is not on the npm registry.
+The Library is distributed as a tarball on the [Releases page](https://github.com/shadowonder/voxspindle/releases); it is not on the npm registry. Install it directly from the release, replacing `<version>` with the version you chose:
 
 ```sh
-npm install ./voxspindle-library-0.1.0.tgz
+npm install https://github.com/shadowonder/voxspindle/releases/download/v<version>/voxspindle-library-<version>.tgz
 ```
 
 Generate speech with a local Qwen3-TTS server:
@@ -62,6 +64,10 @@ try {
 
 Continue with the [SDK guide](docs/sdk.md): multi-actor Scripts, Director, Workspaces, reference voices and credentials.
 
+## Versions
+
+Every change to `main` is built, checked and published automatically as a **pre-release** named `<base>-dev.<build>`, for example `0.1.0-dev.12` (tag `v0.1.0-dev.12`). Pre-releases are for testing. Stable releases such as `0.1.0` are published separately; the first stable release has not been published yet. See [Installing VoxSpindle](docs/distribution.md#versions-and-releases).
+
 ## Documentation
 
 - [Documentation overview](docs/README.md)
@@ -86,4 +92,4 @@ Continue with the [SDK guide](docs/sdk.md): multi-actor Scripts, Director, Works
 
 ## License
 
-No license has been granted yet. The package metadata says `UNLICENSED`. A public license will be chosen before the first public release.
+VoxSpindle is licensed under the [Apache License, Version 2.0](LICENSE). Studio includes third-party components under their own licenses; see [Third-party notices](THIRD_PARTY_NOTICES.md). Speech and language models, voices and services you use with VoxSpindle are not part of it and have their own terms.

@@ -1,4 +1,4 @@
-# Installing VoxSpindle 0.1.0
+# Installing VoxSpindle
 
 VoxSpindle has two deliverables:
 
@@ -7,17 +7,21 @@ VoxSpindle has two deliverables:
 
 You can use either one without the other. This page covers installing and launching them.
 
-> **Release status.** Version 0.1.0 is intended to be published as downloadable assets of a GitHub Release. Until that release exists, these files come from a local build (see "Building the release files yourself" below). The Library is not published on the npm registry; install it from the tarball as shown here.
+> **Where to get it.** Releases are published on the GitHub Releases page: https://github.com/shadowonder/voxspindle/releases. Every change to the main branch is published automatically as a pre-release for testing; stable releases are published separately (see "Versions and releases" below). The Library is not published on the npm registry; install it from the release tarball as shown here.
 
 ## Release files
 
 | File | What it is |
 |---|---|
-| `VoxSpindle-Studio-0.1.0-macos-arm64.zip` | The complete Studio app for macOS on Apple silicon |
-| `voxspindle-library-0.1.0.tgz` | The SDK package |
+| `VoxSpindle-Studio-<version>-macos-arm64.zip` | The complete Studio app for macOS on Apple silicon |
+| `voxspindle-library-<version>.tgz` | The SDK package |
 | `SHA256SUMS` | SHA-256 checksums of the two files above |
+| `INSTALL.md` | This page |
+| `artifacts.json` | Version, source commit, file sizes and checksums |
 
-Check the downloads before using them. In the folder that contains all three files:
+`<version>` is the release's version, for example `0.1.0-dev.12`. Each release's notes name the source commit it was built from.
+
+Check the downloads before using them. In the folder that contains the two files and `SHA256SUMS`:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
@@ -34,7 +38,7 @@ Both lines must say `OK`.
 
 ### Install and launch
 
-1. Double-click `VoxSpindle-Studio-0.1.0-macos-arm64.zip` in the Finder to extract `VoxSpindle Studio.app`.
+1. Double-click `VoxSpindle-Studio-<version>-macos-arm64.zip` in the Finder to extract `VoxSpindle Studio.app`.
 2. Move the app to a folder you choose, for example Applications.
 3. Open `VoxSpindle Studio.app`.
 
@@ -50,7 +54,7 @@ Your data stays outside the app:
 
 This version is **not signed with an Apple Developer ID and not notarized by Apple**. When you open it the first time, macOS may say that it cannot verify the app and refuse to open it.
 
-- Open Studio only if you obtained it from the official VoxSpindle release and the checksum matched.
+- Open Studio only if you downloaded it from https://github.com/shadowonder/voxspindle/releases and the checksum matched.
 - macOS lets you approve a single app you trust in **System Settings › Privacy & Security**. Apple explains this in [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac). Follow your organization's policy; if it does not allow unsigned apps, wait for a signed release.
 - Do not disable Gatekeeper or other macOS security features, and do not remove quarantine attributes with command-line tools.
 
@@ -67,17 +71,25 @@ Signing and notarization are planned for a later release.
 
 ### Install from the tarball
 
-Put `voxspindle-library-0.1.0.tgz` in your project (or anywhere on disk) and install it:
+Install a release directly from its download URL:
 
 ```sh
-npm install ./voxspindle-library-0.1.0.tgz
+npm install https://github.com/shadowonder/voxspindle/releases/download/v<version>/voxspindle-library-<version>.tgz
+```
+
+This records the URL in your `package.json`, so later installs download the same release file.
+
+Or put a downloaded `voxspindle-library-<version>.tgz` in your project (or anywhere on disk) and install it:
+
+```sh
+npm install ./voxspindle-library-<version>.tgz
 ```
 
 ```sh
-pnpm add ./voxspindle-library-0.1.0.tgz
+pnpm add ./voxspindle-library-<version>.tgz
 ```
 
-Either command records a `file:` dependency in your `package.json`, for example `"@voxspindle/library": "file:voxspindle-library-0.1.0.tgz"`. Keep the tarball with your project, or use an absolute path, so later installs find it.
+Either command records a `file:` dependency in your `package.json`, for example `"@voxspindle/library": "file:voxspindle-library-<version>.tgz"`. Keep the tarball with your project, or use an absolute path, so later installs find it.
 
 Then import the single public entry point:
 
@@ -89,7 +101,7 @@ console.log(vox.services.list().map((provider) => `${provider.kind}: ${provider.
 await vox.close();
 ```
 
-The installed package contains its own `README.md` with a quick start. The full SDK guide, API reference and provider documentation are in the `docs/` folder of the VoxSpindle repository (`docs/sdk.md`, `docs/api.md`, `docs/providers.md`).
+The installed package contains its own `README.md` with a quick start. The full SDK guide, API reference and provider documentation are in the `docs/` folder of the VoxSpindle repository: https://github.com/shadowonder/voxspindle/tree/main/docs (`sdk.md`, `api.md`, `providers.md`).
 
 ## External services
 
@@ -111,6 +123,19 @@ Writing Scripts, assigning voices manually and generating speech need no LLM. On
 | macOS, Apple silicon (ARM64) | Provided and tested | Tested |
 | macOS Intel, Windows, Linux | Not provided | Not tested. The Library is plain Node.js code without native parts, but only macOS ARM64 has been verified. |
 
+## Versions and releases
+
+| Kind | Version and tag | How it is made |
+|---|---|---|
+| Pre-release | `<base>-dev.<build>`, for example `0.1.0-dev.12`, tag `v0.1.0-dev.12` | Automatically for every change to the main branch, after all checks pass. Marked as a pre-release on GitHub. |
+| Stable release | `<base>`, for example `0.1.0`, tag `v0.1.0` | Started explicitly by the maintainers. The first stable release has not been published yet. |
+
+The Library package, the Studio app, the file names, the tag and the release all carry the same version. Published releases are never changed or replaced. Under semantic versioning a pre-release such as `0.1.0-dev.12` sorts before the stable `0.1.0`.
+
+## License
+
+VoxSpindle is licensed under the Apache License, Version 2.0. The Library package contains `LICENSE`. The Studio app contains `LICENSE` and `THIRD_PARTY_NOTICES.md` (the licenses of the Bun runtime, Electrobun, React and other components it includes) in `VoxSpindle Studio.app/Contents/Resources/`; Finder shows them with **Show Package Contents**. Both files are also in the repository.
+
 ## Building the release files yourself
 
 From a source checkout on macOS ARM64 with the pinned toolchain (`docs/development.md` in the repository):
@@ -120,4 +145,4 @@ pnpm install --frozen-lockfile
 pnpm package:local
 ```
 
-The files appear in `dist/releases/0.1.0/`, together with this page as `INSTALL.md`, a few example programs and `artifacts.json`. Packaging refuses a folder that is not empty; pass another empty folder as an argument for a second build. Locally built files are unsigned like the release files.
+The files appear in `dist/releases/<version>/`, together with this page as `INSTALL.md`, a few example programs and `artifacts.json`. Packaging refuses a folder that is not empty; pass another empty folder as an argument for a second build. Locally built files are unsigned like the release files.

@@ -143,7 +143,7 @@ The package is ES modules only. Use `import`, and `"type": "module"` in your `pa
 
 Use `"module": "NodeNext"` and `"moduleResolution": "NodeNext"` (or `"Bundler"`), and import only `@voxspindle/library`.
 
-**`npm install ./voxspindle-library-0.1.0.tgz` fails**
+**`npm install` of the Library tarball fails**
 
 Check the path and the checksum (`shasum -a 256 -c SHA256SUMS`). The package has no dependencies, so it installs offline.
 

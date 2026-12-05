@@ -1,0 +1,94 @@
+# Every push to main builds, checks and publishes a pre-release <base>-dev.<run number> (tag v<version>).
+# A stable release of the base version in package.json is published only when started by hand with "stable".
+# Builds are never cancelled by newer pushes; each run has its own version.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      stable:
+        description: Publish the base version in package.json as a stable release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify release files
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Require main
+        run: test "$GITHUB_REF" = "refs/heads/main"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Require macOS ARM64
+        run: test "$(uname -s)/$(uname -m)" = "Darwin/arm64"
+      - name: Install the pinned Node.js and pnpm
+        run: |
+          scripts/bootstrap-macos.sh
+          echo "$PWD/.local/toolchain/node-v$(cat .node-version)/bin" >> "$GITHUB_PATH"
+          echo "$PWD/.local/toolchain/pnpm-$(sed -n 's/.*"packageManager": "pnpm@\([0-9.]*\)".*/\1/p' package.json)/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - name: Resolve the version
+        id: version
+        env:
+          STABLE: ${{ inputs.stable }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          if [ "$STABLE" = "true" ]; then node scripts/release-version.mjs stable; else node scripts/release-version.mjs dev "$BUILD"; fi
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm test:consumer
+      - name: Package the Library and Studio
+        run: pnpm package:local "$RUNNER_TEMP/release"
+      - name: Verify the release files
+        run: node scripts/verify-release.mjs "$RUNNER_TEMP/release"
+      - name: Write release notes
+        run: node scripts/release-notes.mjs "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ steps.version.outputs.version }}
+          path: |
+            ${{ runner.temp }}/release/*.tgz
+            ${{ runner.temp }}/release/*.zip
+            ${{ runner.temp }}/release/SHA256SUMS
+            ${{ runner.temp }}/release/INSTALL.md
+            ${{ runner.temp }}/release/artifacts.json
+            ${{ runner.temp }}/release/RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.build.outputs.version }}
+          path: ${{ runner.temp }}/release
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-release.mjs "$RUNNER_TEMP/release"

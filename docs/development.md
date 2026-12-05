@@ -10,7 +10,8 @@ For people who want to build, test or package VoxSpindle themselves. Using the r
 | `studio/` | VoxSpindle Studio: an Electrobun desktop app (Bun host, React renderer) that uses the Library's public API only |
 | `examples/` | End-to-end SDK programs, also run as checks of the packed Library |
 | `docs/` | Public documentation |
-| `scripts/` | Toolchain bootstrap, packed-consumer check and local packaging |
+| `scripts/` | Toolchain bootstrap, packed-consumer check, packaging and release scripts |
+| `.github/workflows/` | Continuous integration and automated releases |
 
 ## Toolchain
 
@@ -68,10 +69,27 @@ Generated output goes to the ignored `workspace/` folder by default. Live checks
 
 `headless`, `custom-provider`, `workspace`, `director` and `scripts` run offline with in-process stand-ins (a scripted LLM and a tone-generating TTS registered through the public extension API), and optionally against live servers; `voice-identity` and `providers` need running servers. `pnpm test:consumer` runs them from the packed Library. The programs in the [SDK guide](sdk.md) are shorter and meant for reading.
 
+## Continuous integration and releases
+
+Two GitHub Actions workflows run on GitHub-hosted macOS ARM64 runners with the pinned toolchain (`scripts/bootstrap-macos.sh`). Neither uses credentials, inference services or models.
+
+| Workflow | Runs on | Does |
+|---|---|---|
+| [`ci.yml`](../.github/workflows/ci.yml) | Pull requests | `pnpm install --frozen-lockfile`, `typecheck`, `test`, `build`, `test:consumer`. Read-only; publishes nothing. |
+| [`release.yml`](../.github/workflows/release.yml) | Every push to `main`; by hand for a stable release | The same checks, then `pnpm package:local`, `scripts/verify-release.mjs` and `scripts/release-notes.mjs`. A separate job, the only one with write access, publishes the files with `scripts/publish-release.mjs`. |
+
+Versions:
+
+- The base version is the `version` in the root `package.json` (and the Library and Studio `package.json`, which must match).
+- A push to `main` builds `<base>-dev.<run number>` with `scripts/release-version.mjs` and publishes it as a GitHub pre-release tagged `v<version>`. The version is applied only in the build checkout; nothing is committed back.
+- A stable release of `<base>` is published by running the **Release** workflow by hand on `main` with **stable** selected. After a stable release, raise the base version in all three `package.json` files so that later pre-releases sort after it.
+
+Publication assembles a draft release, checks the uploaded files' sizes and checksums, creates the tag at the built commit and only then makes the release public. An existing tag that identifies another commit stops publication; a rerun of an already published release changes nothing. Runs are not cancelled by newer pushes.
+
 ## Studio data during development
 
 Studio keeps its recent-project list in `~/Library/Application Support/VoxSpindle Studio/` (override with `VOXSPINDLE_STUDIO_DATA`) and keys in the macOS Keychain. The native smoke uses its own isolated data folder and credential-service name.
 
 ## Licensing
 
-No license has been granted yet (`UNLICENSED`). A public license will be chosen before the first public release.
+VoxSpindle is licensed under the Apache License, Version 2.0 ([LICENSE](../LICENSE)). Third-party components redistributed in Studio are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md); update it when Studio's bundled runtime or dependencies change.

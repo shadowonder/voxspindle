@@ -17,7 +17,7 @@ if(readdirSync(out).length)throw new Error('Artifact destination must be empty; 
 run(['build:library']);run(['pack','--pack-destination',out],join(root,'library'));
 const tgz=join(out,`voxspindle-library-${version}.tgz`);
 const archive=execFileSync('tar',['-tzf',tgz],{encoding:'utf8'}).trim().split('\n');
-if(archive.some(f=>!/^package\/(?:dist\/.*\.(?:js|d\.ts)|package\.json|README\.md)$/.test(f)))throw new Error('Unexpected Library package contents');
+if(archive.some(f=>!/^package\/(?:dist\/.*\.(?:js|d\.ts)|package\.json|README\.md|LICENSE)$/.test(f)))throw new Error('Unexpected Library package contents');
 process.env.VOXSPINDLE_BUILD_ID = "local.voxspindle.studio.local";
 run(['--filter','@voxspindle/studio','package']);
 const app=join(root,'studio/build/standalone/VoxSpindle Studio.app');
@@ -28,5 +28,6 @@ mkdirSync(join(out,'examples'));for(const file of ['headless.ts','custom-provide
 const names=readdirSync(out).filter(f=>f.endsWith('.tgz')||f.endsWith('.zip'));
 const records=names.map(name=>({name,bytes:statSync(join(out,name)).size,sha256:createHash('sha256').update(readFileSync(join(out,name))).digest('hex')}));
 writeFileSync(join(out,'SHA256SUMS'),records.map(x=>`${x.sha256}  ${x.name}`).join('\n')+'\n');
-writeFileSync(join(out,'artifacts.json'),JSON.stringify({version,platform:'macos-arm64',developerSigned:false,notarized:false,artifacts:records},null,2)+'\n');
+const commit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
+writeFileSync(join(out,'artifacts.json'),JSON.stringify({version,commit,platform:'macos-arm64',developerSigned:false,notarized:false,artifacts:records},null,2)+'\n');
 console.log(`Local artifacts: ${out}`);

@@ -8,10 +8,11 @@ The VoxSpindle SDK for Node.js. Configure services, Voices and Voice Presets, co
 
 ## Install
 
-Version 0.1.0 is distributed as a tarball, not on the npm registry:
+The Library is distributed as a tarball on the GitHub Releases page (https://github.com/shadowonder/voxspindle/releases), not on the npm registry. Install a release directly, or a downloaded file:
 
 ```sh
-npm install ./voxspindle-library-0.1.0.tgz
+npm install https://github.com/shadowonder/voxspindle/releases/download/v<version>/voxspindle-library-<version>.tgz
+npm install ./voxspindle-library-<version>.tgz
 ```
 
 ## Quick start
@@ -66,7 +67,7 @@ Built-in providers: `qwen-mlx`, `mlx-audio` (Kokoro), `openai-speech`, `cosyvoic
 
 ## Documentation
 
-The VoxSpindle repository's `docs/` folder contains:
+The `docs/` folder of the VoxSpindle repository (https://github.com/shadowonder/voxspindle) contains:
 
 - `sdk.md`: complete programs for every main workflow;
 - `api.md`: API reference;
@@ -76,4 +77,4 @@ The VoxSpindle repository's `docs/` folder contains:
 
 ## License
 
-No license has been granted yet (`UNLICENSED`). A public license will be chosen before the first public release.
+Apache License, Version 2.0. See `LICENSE` in this package.

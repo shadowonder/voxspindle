@@ -1,6 +1,6 @@
 # API reference
 
-The public API of `@voxspindle/library` 0.1.0. Everything listed here is exported from the package's single entry point. The TypeScript declarations shipped in the package (`dist/index.d.ts` and the files it references) are the authoritative type reference; this page explains purpose, ownership, side effects and errors. For workflows, read the [SDK guide](sdk.md).
+The public API of `@voxspindle/library` 0.1. Everything listed here is exported from the package's single entry point. The TypeScript declarations shipped in the package (`dist/index.d.ts` and the files it references) are the authoritative type reference; this page explains purpose, ownership, side effects and errors. For workflows, read the [SDK guide](sdk.md).
 
 Conventions:
 
