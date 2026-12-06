@@ -66,7 +66,7 @@ Continue with the [SDK guide](docs/sdk.md): multi-actor Scripts, Director, Works
 
 ## Versions
 
-Every change to `main` is built, checked and published automatically as a **pre-release** named `<base>-dev.<build>`, for example `0.1.0-dev.12` (tag `v0.1.0-dev.12`). Pre-releases are for testing. Stable releases such as `0.1.0` are published separately; the first stable release has not been published yet. See [Installing VoxSpindle](docs/distribution.md#versions-and-releases).
+Every change to `main` is built, checked and published automatically as a **pre-release** named `<base>-dev.<build>`, for example `0.1.0-dev.12` (tag `v0.1.0-dev.12`). Pre-releases are for testing. Stable releases are published separately; the first is `0.1.0`. For ordinary use, take the newest stable release, which GitHub marks **Latest**. See [Installing VoxSpindle](docs/distribution.md#versions-and-releases).
 
 ## Documentation
 

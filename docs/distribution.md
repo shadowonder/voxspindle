@@ -7,7 +7,7 @@ VoxSpindle has two deliverables:
 
 You can use either one without the other. This page covers installing and launching them.
 
-> **Where to get it.** Releases are published on the GitHub Releases page: https://github.com/shadowonder/voxspindle/releases. Every change to the main branch is published automatically as a pre-release for testing; stable releases are published separately (see "Versions and releases" below). The Library is not published on the npm registry; install it from the release tarball as shown here.
+> **Where to get it.** Releases are published on the GitHub Releases page: https://github.com/shadowonder/voxspindle/releases. Use the newest stable release, which GitHub marks **Latest**. Every change to the main branch is also published automatically as a pre-release for testing (see "Versions and releases" below). The Library is not published on the npm registry; install it from the release tarball as shown here.
 
 ## Release files
 
@@ -93,6 +93,12 @@ Install a release directly from its download URL:
 npm install https://github.com/shadowonder/voxspindle/releases/download/v<version>/voxspindle-library-<version>.tgz
 ```
 
+For example, for the stable release 0.1.0:
+
+```sh
+npm install https://github.com/shadowonder/voxspindle/releases/download/v0.1.0/voxspindle-library-0.1.0.tgz
+```
+
 This records the URL in your `package.json`, so later installs download the same release file.
 
 Or put a downloaded `voxspindle-library-<version>.tgz` in your project (or anywhere on disk) and install it:
@@ -140,18 +146,20 @@ Writing Scripts, assigning voices manually and generating speech need no LLM. On
 | Windows 11 x64 | Provided as a preview. Built and verified automatically for every release, and started for 30 seconds on a Windows Server 2025 build machine; not yet tested by people on a Windows desktop | Not tested |
 | macOS Intel, Windows on ARM, Linux | Not provided | Not tested. The Library is plain Node.js code without native parts, but only macOS ARM64 has been verified. |
 
+A release's version applies to all of its files, but the platforms have not been tested to the same extent: in a stable release the Windows Studio is still a preview.
+
 ## Versions and releases
 
 | Kind | Version and tag | How it is made |
 |---|---|---|
 | Pre-release | `<base>-dev.<build>`, for example `0.1.0-dev.12`, tag `v0.1.0-dev.12` | Automatically for every change to the main branch, after all checks pass. Marked as a pre-release on GitHub. |
-| Stable release | `<base>`, for example `0.1.0`, tag `v0.1.0` | Started explicitly by the maintainers. The first stable release has not been published yet. |
+| Stable release | `<base>`, for example `0.1.0`, tag `v0.1.0` | Started explicitly by the maintainers. The first stable release is `0.1.0`. |
 
 The Library package, the Studio app, the file names, the tag and the release all carry the same version. Published releases are never changed or replaced. Under semantic versioning a pre-release such as `0.1.0-dev.12` sorts before the stable `0.1.0`.
 
 ## License
 
-VoxSpindle is licensed under the Apache License, Version 2.0. The Library package contains `LICENSE`. Studio contains `LICENSE` and `THIRD_PARTY_NOTICES.md` (the licenses of the Bun runtime, Electrobun, React and other components it includes): on macOS in `VoxSpindle Studio.app/Contents/Resources/` (Finder shows them with **Show Package Contents**), on Windows in `VoxSpindle Studio\Resources\`. Both files are also in the repository.
+VoxSpindle is licensed under the Apache License, Version 2.0. The Library package contains `LICENSE`. Studio contains `LICENSE` and `THIRD_PARTY_NOTICES.md` (the licenses of the Bun runtime, Electrobun and its helper tools, React and the other components it includes, and where to get the source code of the LGPL-licensed parts of Bun): on macOS in `VoxSpindle Studio.app/Contents/Resources/` (Finder shows them with **Show Package Contents**), on Windows in `VoxSpindle Studio\Resources\`. Both files are also in the repository.
 
 ## Building the release files yourself
 
