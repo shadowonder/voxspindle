@@ -16,7 +16,7 @@ A model ID alone never decides the API: choose the provider that matches the ser
 |---|---|---|---|---|
 | `qwen-mlx` | TTS | OpenAI-style `POST /audio/speech` of a Qwen3-TTS server, with `language`, `instructions` and `ref_audio`/`ref_text` | Qwen3-TTS CustomVoice and Base | Real local server (macOS ARM64) |
 | `mlx-audio` | TTS | The [MLX Audio](https://github.com/Blaizzy/mlx-audio) server (`/audio/speech`, `/audio/voices`) | Kokoro 82M | Real local server, MLX Audio 0.6.9 |
-| `openai-speech` | TTS | Generic OpenAI-style `POST /audio/speech` | Other OpenAI-compatible speech servers; older Projects that reach a Qwen3-TTS server this way | Real local Qwen3-TTS server; not verified against OpenAI's hosted speech API |
+| `openai-speech` | TTS | Generic OpenAI-style `POST /audio/speech` | Other OpenAI-compatible speech servers; older Projects that reach a Qwen3-TTS server this way | Real local Qwen3-TTS server; user-verified hosted OpenAI speech with custom configuration (not independently retested) |
 | `cosyvoice` | TTS | The [CosyVoice](https://github.com/FunAudioLLM/CosyVoice) FastAPI server (`runtime/python/fastapi`) | CosyVoice 1, 2 and 3 | Deterministic fixtures only |
 | `elevenlabs` | TTS | The [ElevenLabs REST API](https://elevenlabs.io/docs/api-reference) | Voices in your ElevenLabs voice library | Deterministic fixtures only; no real account used |
 | `openai-chat` | LLM | OpenAI-style `POST /chat/completions` | Director | Real: OpenAI `gpt-4.1-mini` and `gpt-5.4-mini`; local Ollama `qwen3:8b` |
@@ -89,7 +89,7 @@ Common service fields: `endpoint` (an absolute `http(s)` URL without credentials
 
   `models.<id>` may declare `label`, `native`, `reference`, `instructions`, `languages`, `parameters`, `voices` and `referenceAudio` (requirements plus the request fields `audioField` and `transcriptField`, for servers that accept inline reference audio). `supportsInstructions` declares Voice Prompt support for every model of the service.
 - The four Qwen3-TTS 12Hz model IDs keep their profiles here, so Projects created with this provider keep working. For new Qwen3-TTS services, prefer `qwen-mlx`.
-- **Hosted OpenAI speech** (`https://api.openai.com/v1`, bearer key) uses the same request shape, but it has not been verified with VoxSpindle. Declare its voices and capabilities yourself and test with a short preview first; requests are billed by the provider.
+- **Hosted OpenAI speech** (`https://api.openai.com/v1`, bearer key) has been verified by a user with custom service, model, Voice and Preset configuration; this is separate from automated or independent release acceptance. There are no built-in hosted-OpenAI model profiles. Declare its voices and capabilities yourself and test with a short preview first; requests are billed by the provider.
 
 ### CosyVoice (`cosyvoice`)
 

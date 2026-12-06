@@ -55,7 +55,7 @@ The app has a complete **ad-hoc signature**: macOS can check that none of its fi
 - Do not disable Gatekeeper or other macOS security features, and do not remove quarantine attributes with command-line tools.
 - Pre-releases up to `0.1.0-dev.2` lack the app-level signature, and macOS reports them as "damaged". Use a newer release.
 
-Developer ID signing and notarization need an Apple Developer Program membership and are planned for a later release.
+Developer ID signing and notarization require an Apple Developer Program membership and signing credentials; neither is currently provided or scheduled.
 
 ### Windows
 
@@ -70,7 +70,7 @@ Studio keeps its recent-project list (file locations and names only) in `%LOCALA
 
 #### Windows security
 
-The executables are **not code-signed**. When you start `launcher.exe` the first time, Microsoft Defender SmartScreen may show "Windows protected your PC". Start Studio only if you downloaded it from https://github.com/shadowonder/voxspindle/releases and the checksum matched; SmartScreen then lets you choose **More info › Run anyway** for this app. Follow your organization's policy, and do not turn off SmartScreen or other Windows security features. Code signing for Windows is planned for a later release.
+The executables are **not code-signed**. When you start `launcher.exe` the first time, Microsoft Defender SmartScreen may show "Windows protected your PC". Start Studio only if you downloaded it from https://github.com/shadowonder/voxspindle/releases and the checksum matched; SmartScreen then lets you choose **More info › Run anyway** for this app. Follow your organization's policy, and do not turn off SmartScreen or other Windows security features. Windows code signing is not currently provided or scheduled.
 
 ### Keyboard shortcuts
 

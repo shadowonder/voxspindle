@@ -34,7 +34,7 @@ On macOS the app displays its interface with macOS's own WebKit (WKWebView); Web
 
 Bun itself is MIT-licensed. Bun statically links JavaScriptCore (and WebKit), which is licensed under the GNU Lesser General Public License version 2 (LGPL-2); the files of WebCore from WebKit are also LGPL-2. Bun also links tinycc (LGPL-2.1) and other libraries under MIT, BSD, Apache-2.0, zlib and ICU licenses. Bun's licensing page lists every component and its license: <https://bun.com/docs/project/licensing>.
 
-VoxSpindle Studio redistributes the unmodified `bun` executable (`bun.exe` on Windows) as a separate file. As the LGPL permits, you may replace `Contents/MacOS/bun` (Windows: `bin\bun.exe`) with a Bun build you made from modified sources. The source code is available here:
+VoxSpindle Studio redistributes the Bun runtime as a separate executable (`bun.exe` on Windows). On macOS its code-signing metadata is replaced with an ad-hoc signature while preserving its runtime flags and entitlements; the runtime code is unchanged. On Windows the upstream signature is retained. As the LGPL permits, you may replace `Contents/MacOS/bun` (Windows: `bin\bun.exe`) with a Bun build you made from modified sources. The source code is available here:
 
 - Bun: <https://github.com/oven-sh/bun>
 - Bun's version of WebKit/JavaScriptCore: <https://github.com/oven-sh/webkit>

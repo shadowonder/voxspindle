@@ -93,6 +93,11 @@ try {
       for (const file of ["Resources/app/bun/index.js", "Resources/main.js"]) {
         check(!readFileSync(join(contents, file), "utf8").includes(root), `${file} refers to the source tree`);
       }
+      // Bun must carry the same local ad-hoc policy as the bundle, preserving its runtime entitlements.
+      const bun = join(contents, "MacOS/bun");
+      run("codesign", ["--verify", "--strict", "--verbose=2", bun], { stdio: "pipe" });
+      const bunDetails = spawnSync("codesign", ["-dv", "--verbose=2", bun], { encoding: "utf8" }).stderr;
+      check(/Signature=adhoc/.test(bunDetails), "bundled Bun is not ad-hoc signed");
       // The signature of the app as extracted from the ZIP: nested code, sealed resources and bound Info.plist.
       run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", bundle], { stdio: "pipe" });
       const details = spawnSync("codesign", ["-dv", "--verbose=2", bundle], { encoding: "utf8" }).stderr;

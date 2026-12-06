@@ -8,12 +8,18 @@ const licenses = ['LICENSE', 'THIRD_PARTY_NOTICES.md'];
 const copyLicenses = (folder) => { for (const file of licenses) copyFileSync(new URL(`../../${file}`, import.meta.url), join(folder, file)); };
 
 // Ad-hoc signature without a certificate: nested code first, then the bundle, which seals its resources and binds
-// Info.plist. `bun` keeps its original Developer ID signature and runtime entitlements; it is valid nested code as is.
+// Info.plist. Re-sign Bun too: a preserved upstream signature can fail on the recipient macOS.
+// Keep its existing runtime flags and JIT entitlements; do not add privileges.
 // This is not Developer ID signing and not notarization.
 function signMacApp(app) {
   const sign = (path) => execFileSync('codesign', ['--force', '--sign', '-', '--timestamp=none', path], { stdio: 'inherit' });
   const macos = join(app, 'Contents/MacOS');
-  for (const file of readdirSync(macos).sort()) if (file !== 'launcher' && file !== 'bun') sign(join(macos, file));
+  for (const file of readdirSync(macos).sort()) {
+    if (file === 'launcher') continue;
+    if (file === 'bun') execFileSync('codesign', ['--force', '--sign', '-', '--timestamp=none',
+      '--preserve-metadata=entitlements,flags', join(macos, file)], { stdio: 'inherit' });
+    else sign(join(macos, file));
+  }
   sign(app);
   execFileSync('codesign', ['--verify', '--deep', '--strict', '--verbose=2', app], { stdio: 'inherit' });
 }

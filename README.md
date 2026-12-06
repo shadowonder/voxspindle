@@ -86,7 +86,7 @@ Every change to `main` is built, checked and published automatically as a **pre-
 - The Library has been tested on macOS ARM64 only.
 - Speech quality, speaker attribution and how well instructions are followed depend on the models you use. Director's analysis can be wrong; review it.
 - Models differ in what they can express. For example, Qwen3-TTS CustomVoice takes delivery instructions but not speed, Kokoro takes speed but not instructions, and Qwen3-TTS Base takes neither. Director only uses what each voice supports.
-- The CosyVoice and ElevenLabs providers have been tested only against emulated APIs. OpenAI's hosted speech API has not been tested.
+- The CosyVoice and ElevenLabs providers have been tested only against emulated APIs. OpenAI's hosted speech API has been verified by a user with custom service/model/voice configuration; it has no built-in model profiles and was not independently retested for this release.
 - Scripts and runs are assembled as WAV. There is no MP3 export or audio editing beyond pauses and pacing.
 - Studio cannot load custom providers; they are available to SDK applications.
 
