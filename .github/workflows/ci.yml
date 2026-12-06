@@ -1,54 +1,23 @@
-# Checks for pull requests. Publishes nothing.
+# Continuous integration for every push to main and every pull request: the complete release build (checks, Library,
+# both Studio distributions, verification and the combined release folder) without publishing anything.
 name: CI
 
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  check:
-    name: Typecheck, test, build and packed-consumer check (macOS ARM64)
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Require macOS ARM64
-        run: test "$(uname -s)/$(uname -m)" = "Darwin/arm64"
-      - name: Install the pinned Node.js and pnpm
-        run: |
-          sh scripts/bootstrap-macos.sh
-          echo "$PWD/.local/toolchain/node-v$(cat .node-version)/bin" >> "$GITHUB_PATH"
-          echo "$PWD/.local/toolchain/pnpm-$(sed -n 's/.*"packageManager": "pnpm@\([0-9.]*\)".*/\1/p' package.json)/node_modules/.bin" >> "$GITHUB_PATH"
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
-      - run: pnpm test:consumer
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
-  windows:
-    name: Windows x64 Studio package and launch smoke test
-    runs-on: windows-2025
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-      - name: Install the pinned pnpm
-        run: |
-          $pnpm = (Get-Content package.json | ConvertFrom-Json).packageManager -replace '^pnpm@', ''
-          npm install -g "pnpm@$pnpm"
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm test
-      - run: pnpm package:local "$env:RUNNER_TEMP\windows" --studio-only
-      - run: node scripts/verify-release.mjs "$env:RUNNER_TEMP\windows" --launch
+jobs:
+  build:
+    name: Build and verify
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ github.sha }}

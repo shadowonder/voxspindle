@@ -1,31 +1,27 @@
-// Release versions. The base version is the root package.json version (X.Y.Z), equal in Library and Studio.
-//   node scripts/release-version.mjs resolve dev <build-number>  ->  prints <base>-dev.<build-number>
-//   node scripts/release-version.mjs resolve stable              ->  prints <base>
-//   node scripts/release-version.mjs apply <version>             ->  writes it to every package of this checkout (not committed)
+// Package versions and release tags. The version is the root package.json version; Library and Studio must have the
+// same one. A release of version <version> is tagged v<version>. Versions are X.Y.Z, or X.Y.Z-<label> for a pre-release.
+//   node scripts/release-version.mjs check [v<version>]  ->  checks the packages (and that the tag matches); prints the version
+//   node scripts/release-version.mjs set <version>       ->  writes a new version to all three package.json files
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const files = ["package.json", "library/package.json", "studio/package.json"].map((file) => root + file);
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
-const base = read(files[0]).version;
-if (!/^\d+\.\d+\.\d+$/.test(base)) throw new Error(`The base version must be X.Y.Z, found ${base}`);
-for (const file of files) if (read(file).version !== base) throw new Error(`${file} does not have the base version ${base}`);
-const usage = () => { throw new Error("Usage: release-version.mjs resolve dev <build-number> | resolve stable | apply <version>"); };
+const valid = (version) => /^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/.test(version);
+const usage = () => { throw new Error("Usage: release-version.mjs check [v<version>] | set <version>"); };
 
-const [command, ...rest] = process.argv.slice(2);
-let version;
-if (command === "resolve") {
-  const [kind, build] = rest;
-  if (kind === "stable" && build === undefined) version = base;
-  else if (kind === "dev" && /^[1-9]\d*$/.test(build ?? "")) version = `${base}-dev.${build}`;
-  else usage();
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
-} else if (command === "apply") {
-  version = rest[0] ?? usage();
-  if (version !== base && !new RegExp(`^${base.replace(/\./g, "\\.")}-dev\\.[1-9]\\d*$`).test(version)) {
-    throw new Error(`${version} is neither ${base} nor ${base}-dev.<build-number>`);
-  }
-  for (const file of files) writeFileSync(file, `${JSON.stringify({ ...read(file), version }, null, 2)}\n`);
+const [command, argument, extra] = process.argv.slice(2);
+if (extra !== undefined) usage();
+if (command === "set") {
+  if (!valid(argument ?? "")) throw new Error(`Expected a version X.Y.Z or X.Y.Z-<label>, found ${argument}`);
+  for (const file of files) writeFileSync(file, `${JSON.stringify({ ...read(file), version: argument }, null, 2)}\n`);
+  console.log(argument);
+} else if (command === "check") {
+  const version = read(files[0]).version;
+  if (!valid(version)) throw new Error(`The package version must be X.Y.Z or X.Y.Z-<label>, found ${version}`);
+  for (const file of files) if (read(file).version !== version) throw new Error(`${file} does not have the version ${version}`);
+  if (argument !== undefined && argument !== `v${version}`) throw new Error(`The tag ${argument} does not match the package version ${version}; expected v${version}`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ntag=v${version}\n`);
+  console.log(version);
 } else usage();
-console.log(version);

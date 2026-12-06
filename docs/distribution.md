@@ -7,7 +7,7 @@ VoxSpindle has two deliverables:
 
 You can use either one without the other. This page covers installing and launching them.
 
-> **Where to get it.** Releases are published on the GitHub Releases page: https://github.com/shadowonder/voxspindle/releases. Use the newest stable release, which GitHub marks **Latest**. Every change to the main branch is also published automatically as a pre-release for testing (see "Versions and releases" below). The Library is not published on the npm registry; install it from the release tarball as shown here.
+> **Where to get it.** Releases are published on the GitHub Releases page: https://github.com/shadowonder/voxspindle/releases. Use the newest stable release, which GitHub marks **Latest** (see "Versions and releases" below). The Library is not published on the npm registry; install it from the release tarball as shown here.
 
 ## Release files
 
@@ -20,7 +20,7 @@ You can use either one without the other. This page covers installing and launch
 | `INSTALL.md` | This page |
 | `artifacts.json` | Version, source commit, sizes, checksums and signing status of each file |
 
-`<version>` is the release's version, for example `0.1.0-dev.12`. Each release's notes name the source commit it was built from. Download only the files you need: one Studio ZIP for your computer, the Library tarball, or both.
+`<version>` is the release's version, for example `0.1.0`. Each release's notes name the source commit it was built from. Download only the files you need: one Studio ZIP for your computer, the Library tarball, or both.
 
 ### Check a download
 
@@ -152,10 +152,10 @@ A release's version applies to all of its files, but the platforms have not been
 
 | Kind | Version and tag | How it is made |
 |---|---|---|
-| Pre-release | `<base>-dev.<build>`, for example `0.1.0-dev.12`, tag `v0.1.0-dev.12` | Automatically for every change to the main branch, after all checks pass. Marked as a pre-release on GitHub. |
-| Stable release | `<base>`, for example `0.1.0`, tag `v0.1.0` | Started explicitly by the maintainers. The first stable release is `0.1.0`. |
+| Stable release | `X.Y.Z`, for example `0.1.0`, tag `v0.1.0` | Published by the maintainers. The first stable release is `0.1.0`. |
+| Pre-release | `X.Y.Z-<label>`, for example `0.2.0-rc.1`, tag `v0.2.0-rc.1` | Published only when the maintainers want a test release. Marked as a pre-release on GitHub. |
 
-The Library package, the Studio app, the file names, the tag and the release all carry the same version. Published releases are never changed or replaced. Under semantic versioning a pre-release such as `0.1.0-dev.12` sorts before the stable `0.1.0`.
+The Library package, the Studio app, the file names, the tag and the release all carry the same version. Published releases are never changed or replaced. Under semantic versioning a pre-release sorts before the stable version it leads to: `0.2.0-rc.1` comes before `0.2.0`. The earlier automatic test builds `0.1.0-dev.2` to `0.1.0-dev.5` remain on the Releases page as pre-releases.
 
 ## License
 

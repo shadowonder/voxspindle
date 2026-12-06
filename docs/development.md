@@ -73,22 +73,49 @@ Generated output goes to the ignored `workspace/` folder by default. Live checks
 
 ## Continuous integration and releases
 
-Two GitHub Actions workflows run on GitHub-hosted runners with the pinned Node.js and pnpm: macOS ARM64 (`macos-15`, via `scripts/bootstrap-macos.sh`) and Windows x64 (`windows-2025`). Neither uses credentials, inference services or models.
+GitHub Actions runs on GitHub-hosted runners with the pinned Node.js and pnpm: macOS ARM64 (`macos-15`, via `scripts/bootstrap-macos.sh`) and Windows x64 (`windows-2025`). The workflows use only the built-in `GITHUB_TOKEN`, and no credentials, inference services or models.
 
-| Workflow | Runs on | Does |
+| Workflow | Started by | Does |
 |---|---|---|
-| [`ci.yml`](../.github/workflows/ci.yml) | Pull requests | macOS: `pnpm install --frozen-lockfile`, `typecheck`, `test`, `build`, `test:consumer`. Windows: `test`, then package the Windows Studio, verify it and start it for 30 seconds. Read-only; publishes nothing. |
-| [`release.yml`](../.github/workflows/release.yml) | Every push to `main`; by hand for a stable release | One job resolves the version. The macOS job runs the checks, builds the Library and the macOS Studio and verifies them. The Windows job runs the tests, builds the Windows Studio, verifies it and starts it for 30 seconds. Only when both succeed does a separate job, the only one with write access, combine the files (`scripts/release-assemble.mjs`), write the release notes and publish with `scripts/publish-release.mjs`. |
+| [`ci.yml`](../.github/workflows/ci.yml) | Every push to `main`, every pull request, or by hand | Runs `build.yml`. Publishes nothing. |
+| [`build.yml`](../.github/workflows/build.yml) | `ci.yml` and `release.yml` only | macOS: `typecheck`, `test`, `test:consumer`, then builds the Library and the macOS Studio and verifies them, including the signatures. Windows: `test`, then builds the Windows Studio, verifies it and starts it for 30 seconds. Then combines both into one release folder with `artifacts.json`, `SHA256SUMS`, `INSTALL.md` and release notes (`scripts/release-assemble.mjs`, `scripts/release-notes.mjs`). |
+| [`release.yml`](../.github/workflows/release.yml) | Pushing a tag `v<version>`, or `create-release.yml` | Checks the tag and commit, runs `build.yml` for that commit and, only if every job succeeds, publishes the GitHub Release (`scripts/publish-release.mjs`). Only this publishing job can write to the repository. |
+| [`create-release.yml`](../.github/workflows/create-release.yml) | By hand (**Actions › Create Release › Run workflow**) on `main` | Releases the current `main` commit as `v<package version>`, through `release.yml`. |
 
-The macOS app is signed ad hoc during the build (`studio/scripts/standalone.mjs`), after every change to it. It is not signed with a Developer ID and not notarized. The Windows executables are not code-signed. `artifacts.json` records this for each file.
+The macOS app is signed ad hoc during the build (`studio/scripts/standalone.mjs`), after every change to it, including the bundled Bun. It is not signed with a Developer ID and not notarized. The Windows executables are not code-signed. `artifacts.json` records this for each file.
 
-Versions:
+### Versions
 
-- The base version is the `version` in the root `package.json` (and the Library and Studio `package.json`, which must match).
-- A push to `main` builds `<base>-dev.<run number>` with `scripts/release-version.mjs` and publishes it as a GitHub pre-release tagged `v<version>`. The version is applied only in the build checkout; nothing is committed back.
-- A stable release of `<base>` is published by running the **Release** workflow by hand on `main` with **stable** selected. After a stable release, raise the base version in all three `package.json` files so that later pre-releases sort after it.
+- The version is the `version` in the root `package.json`; the Library and Studio `package.json` must have the same one. `node scripts/release-version.mjs check` checks this.
+- A release of version `<version>` has the tag `v<version>`, and every release file carries the version in its name.
+- A stable version is `X.Y.Z` (semantic versioning). A version with a label, such as `0.2.0-rc.1`, is published as a GitHub pre-release; use one only when a test release is actually wanted. Nothing is published automatically.
+- Releases are made from commits on `main`.
 
-Publication assembles a draft release, checks the uploaded files' sizes and checksums, creates the tag at the built commit and only then makes the release public. An existing tag that identifies another commit stops publication; a rerun of an already published release changes nothing. Runs are not cancelled by newer pushes.
+### Making a release
+
+1. Set the new version in all three `package.json` files: `node scripts/release-version.mjs set 0.1.1`. Update the documentation the change affects, commit, and push to `main`. Wait for CI to pass.
+2. Start the release in one of two ways. Both run the same `release.yml` and produce the same files.
+   - **With Git:** tag the commit and push the tag.
+     ```sh
+     git tag -a v0.1.1 -m "VoxSpindle 0.1.1"
+     git push origin v0.1.1
+     ```
+     The tag must be `v` plus the package version, on a commit that is on `main`.
+   - **On GitHub:** open **Actions › Create Release**, choose **Run workflow** on `main`. It reads the version from `package.json`, stops if its tag already exists, and releases the current `main` commit. The tag is created at that commit when the release is published. (A tag created by a workflow does not start other workflows, so Create Release calls `release.yml` itself.)
+3. Check the published release: its tag, the six files and their checksums.
+
+### How a release is protected
+
+- Every job builds the same commit. The publishing job checks that `artifacts.json` names this version and commit.
+- `release.yml` stops before building if the tag does not match the package version or the commit is not on `main`.
+- Publication first uploads everything to a draft release and checks each file's size and checksum. Only then does it create the tag (if needed) and make the release public. A failed or cancelled run never shows a release.
+- An existing tag that identifies another commit stops publication. A release that is already published is never changed, and a rerun of its workflow changes nothing. Two runs for the same tag never publish at the same time.
+
+### If a release fails
+
+- **The build or checks failed for a temporary reason:** rerun the failed jobs from the workflow run page. A draft left by an interrupted run is replaced; nothing public changes.
+- **The code needs a fix:** fix it on `main`, set a new patch version and release that. If the release was started by a pushed tag and nothing was published for it, you may instead delete the unpublished tag (`git push origin --delete v<version>`) and tag the fixed commit. Never delete or move a tag that has a published release.
+- **Create Release reports that the tag exists:** that version was already released or tagged. Set a new version.
 
 ## Studio data during development
 

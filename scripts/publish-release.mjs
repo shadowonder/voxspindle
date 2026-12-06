@@ -15,7 +15,8 @@ const tryGh = (...args) => { try { return gh(...args); } catch { return undefine
 const fail = (message) => { throw new Error(`Publication stopped: ${message}`); };
 
 const { version, commit, artifacts } = JSON.parse(readFileSync(join(dir, "artifacts.json"), "utf8"));
-if (process.env.GITHUB_SHA && process.env.GITHUB_SHA !== commit) fail(`artifacts were built from ${commit}, not ${process.env.GITHUB_SHA}`);
+const expected = process.env.RELEASE_COMMIT ?? process.env.GITHUB_SHA;
+if (expected && expected !== commit) fail(`artifacts were built from ${commit}, not ${expected}`);
 const tag = `v${version}`;
 const prerelease = version.includes("-");
 const files = [...artifacts.map((item) => item.name), "SHA256SUMS", "INSTALL.md", "artifacts.json"];

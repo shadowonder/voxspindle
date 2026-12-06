@@ -1,0 +1,122 @@
+# Builds, checks and verifies the Library, the macOS ARM64 Studio and the Windows x64 Studio from one commit, then
+# combines them into one release folder (artifact "release": the files, artifacts.json, SHA256SUMS, INSTALL.md and
+# RELEASE_NOTES.md). Publishes nothing. Called by ci.yml for every change and by release.yml for a release.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Full commit SHA to build
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS ARM64 checks, Library and Studio
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Require macOS ARM64
+        run: test "$(uname -s)/$(uname -m)" = "Darwin/arm64"
+      - name: Install the pinned Node.js and pnpm
+        run: |
+          sh scripts/bootstrap-macos.sh
+          echo "$PWD/.local/toolchain/node-v$(cat .node-version)/bin" >> "$GITHUB_PATH"
+          echo "$PWD/.local/toolchain/pnpm-$(sed -n 's/.*"packageManager": "pnpm@\([0-9.]*\)".*/\1/p' package.json)/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/release-version.mjs check
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm test:consumer
+      - name: Package the Library and the macOS Studio
+        run: pnpm package:local "$RUNNER_TEMP/macos"
+      - name: Verify, including the macOS signatures
+        run: node scripts/verify-release.mjs "$RUNNER_TEMP/macos"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos
+          path: |
+            ${{ runner.temp }}/macos/*.tgz
+            ${{ runner.temp }}/macos/*.zip
+            ${{ runner.temp }}/macos/artifacts.json
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows x64 tests, Studio and launch smoke test
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Require Windows x64
+        run: |
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw "Not an x64 runner, found $env:PROCESSOR_ARCHITECTURE" }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Install the pinned pnpm
+        run: |
+          $pnpm = (Get-Content package.json | ConvertFrom-Json).packageManager -replace '^pnpm@', ''
+          npm install -g "pnpm@$pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - name: Package the Windows Studio
+        run: pnpm package:local "$env:RUNNER_TEMP\windows" --studio-only
+      - name: Verify and start for 30 seconds
+        run: node scripts/verify-release.mjs "$env:RUNNER_TEMP\windows" --launch
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: |
+            ${{ runner.temp }}/windows/*.zip
+            ${{ runner.temp }}/windows/artifacts.json
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    name: Combine the release files
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos
+          path: ${{ runner.temp }}/parts/macos
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows
+          path: ${{ runner.temp }}/parts/windows
+      - name: Assemble one release folder
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          node scripts/release-assemble.mjs "$RUNNER_TEMP/release" "$RUNNER_TEMP/parts/macos" "$RUNNER_TEMP/parts/windows"
+          test "$(node -p "require('$RUNNER_TEMP/release/artifacts.json').commit")" = "$REF"
+          node scripts/release-notes.mjs "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 7

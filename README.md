@@ -1,6 +1,6 @@
 # VoxSpindle
 
-[![Release build](https://github.com/shadowonder/voxspindle/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/shadowonder/voxspindle/actions/workflows/release.yml)
+[![CI](https://github.com/shadowonder/voxspindle/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shadowonder/voxspindle/actions/workflows/ci.yml)
 
 VoxSpindle turns text into multi-voice speech. You define voices once, assign them to any part of a text, and generate audio with speech models you run yourself or use online. Optionally, an LLM-based Director reads the text, finds who speaks each line, and adds performance direction.
 
@@ -66,7 +66,7 @@ Continue with the [SDK guide](docs/sdk.md): multi-actor Scripts, Director, Works
 
 ## Versions
 
-Every change to `main` is built, checked and published automatically as a **pre-release** named `<base>-dev.<build>`, for example `0.1.0-dev.12` (tag `v0.1.0-dev.12`). Pre-releases are for testing. Stable releases are published separately; the first is `0.1.0`. For ordinary use, take the newest stable release, which GitHub marks **Latest**. See [Installing VoxSpindle](docs/distribution.md#versions-and-releases).
+Releases follow semantic versioning and are tagged `v<version>`; the first stable release is `0.1.0`. Take the newest stable release, which GitHub marks **Latest**. Every change to `main` is built and checked on macOS and Windows, but only versions released by the maintainers are published. See [Installing VoxSpindle](docs/distribution.md#versions-and-releases).
 
 ## Documentation
 

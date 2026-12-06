@@ -1,0 +1,52 @@
+# Releases the current main revision without a hand-made tag. The version is the one in package.json; its tag
+# v<version> must not exist yet. Continues directly into the same release workflow that a pushed tag starts, which
+# creates the tag at this commit when the release is published.
+name: Create Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: create-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Check main and the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ github.sha }}
+    steps:
+      - name: Require main
+        run: test "$GITHUB_REF" = "refs/heads/main" || { echo "Run this workflow on main"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - id: version
+        run: node scripts/release-version.mjs check
+      - name: The tag must not exist yet
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "$TAG already exists. Set a new version with scripts/release-version.mjs set <version> and commit it first."
+            exit 1
+          fi
+
+  release:
+    name: Release
+    needs: prepare
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      commit: ${{ needs.prepare.outputs.commit }}

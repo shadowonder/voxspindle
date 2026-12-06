@@ -1,146 +1,101 @@
-# Every push to main builds, checks and publishes a pre-release <base>-dev.<run number> (tag v<version>) with the
-# Library, the macOS ARM64 Studio and the Windows x64 Studio. A stable release of the base version in package.json is
-# published only when started by hand with "stable". Builds are never cancelled by newer pushes; each run has its own
-# version. Nothing is published unless every build and verification job succeeds.
+# Publishes the GitHub Release for a version tag v<version>, where <version> is the version in package.json. Started
+# by pushing the tag, or called by create-release.yml (a tag created with the built-in token starts no workflow, so
+# that entry point calls this one directly). The tagged commit must be on main. The release is built and verified by
+# build.yml and published only after every job succeeds. Published tags, releases and assets are never replaced.
 name: Release
 
 on:
   push:
-    branches: [main]
-  workflow_dispatch:
+    tags: ['v*']
+  workflow_call:
     inputs:
-      stable:
-        description: Publish the base version in package.json as a stable release
-        type: boolean
-        default: false
+      tag:
+        description: Version tag to publish, v<version>
+        type: string
+        required: true
+      commit:
+        description: Full commit SHA on main to release
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
-  version:
-    name: Resolve the version
+  resolve:
+    name: Check the tag, version and commit
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      tag: ${{ steps.target.outputs.tag }}
+      commit: ${{ steps.target.outputs.commit }}
       version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Require main
-        run: test "$GITHUB_REF" = "refs/heads/main"
+      - id: target
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          COMMIT: ${{ inputs.commit || github.sha }}
+        run: |
+          echo "$COMMIT" | grep -Eq '^[0-9a-f]{40}$' || { echo "Not a full commit SHA: $COMMIT"; exit 1; }
+          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "Not a version tag: $TAG"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ steps.target.outputs.commit }}
+          fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
       - id: version
+        name: The tag must be v<package version>
         env:
-          STABLE: ${{ inputs.stable }}
-          BUILD: ${{ github.run_number }}
+          TAG: ${{ steps.target.outputs.tag }}
+        run: node scripts/release-version.mjs check "$TAG"
+      - name: The commit must be on main, and an existing tag must identify it
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          COMMIT: ${{ steps.target.outputs.commit }}
         run: |
-          if [ "$STABLE" = "true" ]; then node scripts/release-version.mjs resolve stable; else node scripts/release-version.mjs resolve dev "$BUILD"; fi
+          git merge-base --is-ancestor "$COMMIT" origin/main || { echo "$COMMIT is not on main"; exit 1; }
+          if existing=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}"); then
+            test "$existing" = "$COMMIT" || { echo "$TAG identifies $existing, not $COMMIT"; exit 1; }
+          fi
 
-  macos:
-    name: macOS ARM64 build, Library and checks
-    needs: version
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Require macOS ARM64
-        run: test "$(uname -s)/$(uname -m)" = "Darwin/arm64"
-      - name: Install the pinned Node.js and pnpm
-        run: |
-          sh scripts/bootstrap-macos.sh
-          echo "$PWD/.local/toolchain/node-v$(cat .node-version)/bin" >> "$GITHUB_PATH"
-          echo "$PWD/.local/toolchain/pnpm-$(sed -n 's/.*"packageManager": "pnpm@\([0-9.]*\)".*/\1/p' package.json)/node_modules/.bin" >> "$GITHUB_PATH"
-      - run: pnpm install --frozen-lockfile
-      - run: node scripts/release-version.mjs apply "${{ needs.version.outputs.version }}"
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm test:consumer
-      - name: Package the Library and the macOS Studio
-        run: pnpm package:local "$RUNNER_TEMP/macos"
-      - name: Verify
-        run: node scripts/verify-release.mjs "$RUNNER_TEMP/macos"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-macos
-          path: |
-            ${{ runner.temp }}/macos/*.tgz
-            ${{ runner.temp }}/macos/*.zip
-            ${{ runner.temp }}/macos/artifacts.json
-          if-no-files-found: error
-          retention-days: 14
-
-  windows:
-    name: Windows x64 tests, build and launch smoke test
-    needs: version
-    runs-on: windows-2025
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Require Windows x64
-        run: |
-          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw "Not an x64 runner, found $env:PROCESSOR_ARCHITECTURE" }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-      - name: Install the pinned pnpm
-        run: |
-          $pnpm = (Get-Content package.json | ConvertFrom-Json).packageManager -replace '^pnpm@', ''
-          npm install -g "pnpm@$pnpm"
-      - run: pnpm install --frozen-lockfile
-      - run: node scripts/release-version.mjs apply "${{ needs.version.outputs.version }}"
-      - run: pnpm test
-      - name: Package the Windows Studio
-        run: pnpm package:local "$env:RUNNER_TEMP\windows" --studio-only
-      - name: Verify and launch
-        run: node scripts/verify-release.mjs "$env:RUNNER_TEMP\windows" --launch
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-windows
-          path: |
-            ${{ runner.temp }}/windows/*.zip
-            ${{ runner.temp }}/windows/artifacts.json
-          if-no-files-found: error
-          retention-days: 14
+  build:
+    name: Build
+    needs: resolve
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ needs.resolve.outputs.commit }}
 
   publish:
     name: Publish GitHub Release
-    needs: [version, macos, windows]
+    needs: [resolve, build]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
+    concurrency:
+      group: publish-${{ needs.resolve.outputs.tag }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          fetch-tags: true
+          ref: ${{ needs.resolve.outputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-macos
-          path: ${{ runner.temp }}/parts/macos
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-windows
-          path: ${{ runner.temp }}/parts/windows
-      - name: Assemble one release
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: The files must be this version, built from this commit
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
-          node scripts/release-assemble.mjs "$RUNNER_TEMP/release" "$RUNNER_TEMP/parts/macos" "$RUNNER_TEMP/parts/windows"
-          test "$(node -p "require('$RUNNER_TEMP/release/artifacts.json').version")" = "${{ needs.version.outputs.version }}"
-          node scripts/release-notes.mjs "$RUNNER_TEMP/release"
+          test "$(node -p "require('$RUNNER_TEMP/release/artifacts.json').version")" = "$VERSION"
+          test "$(node -p "require('$RUNNER_TEMP/release/artifacts.json').commit")" = "$COMMIT"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ needs.resolve.outputs.commit }}
         run: node scripts/publish-release.mjs "$RUNNER_TEMP/release"

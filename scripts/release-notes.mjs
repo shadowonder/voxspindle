@@ -8,14 +8,15 @@ const dir = resolve(process.argv[2] ?? "");
 const { version, commit, artifacts } = JSON.parse(readFileSync(join(dir, "artifacts.json"), "utf8"));
 const git = (...args) => { try { return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
 const repository = process.env.GITHUB_REPOSITORY ?? "shadowonder/voxspindle";
-const previous = git("describe", "--tags", "--abbrev=0", "--match", "v*", `${commit}^`);
-const changes = git("log", "--no-merges", "--max-count=30", "--format=- %s (%h)", previous ? `${previous}..${commit}` : commit);
 const prerelease = version.includes("-");
+// A stable release lists the changes since the previous stable release; a pre-release, since the previous release.
+const previous = git("describe", "--tags", "--abbrev=0", "--match", "v*", ...(prerelease ? [] : ["--exclude", "v*-*"]), `${commit}^`);
+const changes = git("log", "--no-merges", "--max-count=30", "--format=- %s (%h)", previous ? `${previous}..${commit}` : commit);
 const name = (kind, platform) => artifacts.find((item) => item.kind === kind && (!platform || item.platform === platform))?.name;
 const library = name("library");
 
 writeFileSync(join(dir, "RELEASE_NOTES.md"), `${prerelease
-  ? `Automatic pre-release build **${version}** of \`main\`. Pre-releases are for testing; they are not stable releases.`
+  ? `Pre-release **${version}**. Pre-releases are for testing; they are not stable releases.`
   : `VoxSpindle **${version}**.`}
 
 Built from commit [\`${commit.slice(0, 12)}\`](https://github.com/${repository}/commit/${commit}).
