@@ -197,13 +197,25 @@ export interface CacheEntry {
 
 export class SpeechCache {
   readonly #root: string;
+  readonly #standalone: boolean;
   #bounds: { maxBytes: number; maxEntries: number };
   #queue: Promise<unknown> = Promise.resolve();
   /** Problems found while reading entries (reported by `stats`). */
   readonly problems: string[] = [];
   readonly #open: () => boolean;
-  constructor(directory: string, bounds: { maxBytes?: number; maxEntries?: number } = {}, open: () => boolean = () => true) {
-    this.#root = join(directory, "cache", "speech");
+  /**
+   * (040) The entries in least-recently-used order with their sizes, so a write enforces the bounds without listing the
+   * folder each time (which made every write cost O(entries)). Rebuilt from the folder when first needed, after explicit
+   * maintenance, and every `rescanEvery` writes, so changes by another program are picked up.
+   */
+  #index: Map<string, { files: Set<string>; bytes: number }> | undefined;
+  #indexBytes = 0;
+  #writes = 0;
+  static readonly rescanEvery = 256;
+  /** A Workspace's cache is `<directory>/cache/speech`; a standalone store (038, `root: true`) uses `directory` itself. */
+  constructor(directory: string, bounds: { maxBytes?: number; maxEntries?: number } = {}, open: () => boolean = () => true, root = false) {
+    this.#root = root ? directory : join(directory, "cache", "speech");
+    this.#standalone = root;
     this.#bounds = { ...defaultCacheBounds, ...bounds };
     this.#open = open;
   }
@@ -240,10 +252,13 @@ export class SpeechCache {
         if (this.problems.length > 50) this.problems.shift();
         await unlink(metaPath).catch(() => {});
         if (audioPath) await unlink(audioPath).catch(() => {});
+        this.#forget(key);
         return undefined;
       }
       const now = new Date();
       await utimes(metaPath, now, now).catch(() => {});
+      const indexed = this.#index?.get(key);
+      if (indexed) { this.#index!.delete(key); this.#index!.set(key, indexed); }
       return { bytes: bytes!, format: format!, mimeType: String(meta!.mimeType ?? "application/octet-stream"),
         ...(typeof meta!.durationSeconds === "number" && { durationSeconds: meta!.durationSeconds }),
         ...(typeof meta!.sampleRate === "number" && { sampleRate: meta!.sampleRate }),
@@ -257,7 +272,7 @@ export class SpeechCache {
       const operation = "workspace.cache";
       if (!keyPattern.test(key) || !/^[a-z0-9]{1,8}$/.test(entry.format)) return;
       if (entry.bytes.length > this.#bounds.maxBytes) return;
-      await folder(operation, join(this.#root, ".."), true);
+      if (!this.#standalone) await folder(operation, join(this.#root, ".."), true);
       await folder(operation, this.#root, true);
       const layout = entry.format === "wav" ? wavLayout(entry.bytes) : undefined;
       const facts = layout?.supported ? wavInfo(entry.bytes, layout) : undefined;
@@ -268,9 +283,38 @@ export class SpeechCache {
         ...((entry.sampleRate ?? facts?.sampleRate) !== undefined && { sampleRate: entry.sampleRate ?? facts?.sampleRate }),
         ...((entry.channels ?? facts?.channels) !== undefined && { channels: entry.channels ?? facts?.channels }),
         settings: entry.settings };
-      await writeAtomic(operation, join(this.#root, `${key}.json`), new TextEncoder().encode(JSON.stringify(meta)), undefined, 1024 * 1024);
-      await this.#enforce(this.#bounds);
+      const metaBytes = new TextEncoder().encode(JSON.stringify(meta));
+      await writeAtomic(operation, join(this.#root, `${key}.json`), metaBytes, undefined, 1024 * 1024);
+      const index = await this.#indexed();
+      const previous = index.get(key);
+      const files = new Set([...(previous?.files ?? []), `${key}.${entry.format}`, `${key}.json`]);
+      this.#forget(key);
+      // A stray file of an earlier format is removed with the entry; its size is counted again at the next rescan.
+      index.set(key, { files, bytes: entry.bytes.length + metaBytes.length });
+      this.#indexBytes += index.get(key)!.bytes;
+      // Least recently used first, from the index: O(removed) per write.
+      for (const [oldest, item] of index) {
+        if (this.#indexBytes <= this.#bounds.maxBytes && index.size <= this.#bounds.maxEntries) break;
+        for (const file of item.files) await unlink(join(this.#root, file)).catch(() => {});
+        this.#forget(oldest);
+      }
     });
+  }
+
+  /** The LRU index, built from one listing of the folder when missing or due for a rescan. */
+  async #indexed(): Promise<Map<string, { files: Set<string>; bytes: number }>> {
+    if (!this.#index || ++this.#writes % SpeechCache.rescanEvery === 0) {
+      const entries = (await this.#entries()).sort((a, b) => a.used - b.used);
+      this.#index = new Map(entries.map((entry) => [entry.key, { files: new Set(entry.files), bytes: entry.bytes }]));
+      this.#indexBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+    }
+    return this.#index;
+  }
+  #forget(key: string): void {
+    const item = this.#index?.get(key);
+    if (!item) return;
+    this.#index!.delete(key);
+    this.#indexBytes -= item.bytes;
   }
 
   async #entries(): Promise<{ key: string; files: string[]; bytes: number; used: number }[]> {
@@ -290,6 +334,7 @@ export class SpeechCache {
     return [...byKey.values()];
   }
   async #enforce(bounds: { maxBytes: number; maxEntries: number }): Promise<number> {
+    this.#index = undefined;
     const entries = (await this.#entries()).sort((a, b) => a.used - b.used);
     let total = entries.reduce((sum, item) => sum + item.bytes, 0);
     let count = entries.length;
@@ -314,11 +359,39 @@ export class SpeechCache {
   prune(bounds: { maxBytes?: number; maxEntries?: number } = {}): Promise<{ removed: number }> {
     return this.#serial(async () => ({ removed: await this.#enforce({ ...this.#bounds, ...bounds }) }));
   }
+  /** (040) Keys of the complete entries (metadata and audio present), from one listing of the folder. */
+  keys(): Promise<Set<string>> {
+    return this.#serial(async () => new Set((await this.#entries()).filter((entry) => entry.files.length > 1 &&
+      entry.files.includes(`${entry.key}.json`)).map((entry) => entry.key)));
+  }
+  /** Whether a complete entry exists (its files are present; validated when read). */
+  has(key: string): Promise<boolean> {
+    return this.#serial(async () => {
+      if (!keyPattern.test(key) || !(await folder("workspace.cache", this.#root, false))) return false;
+      const names = (await readdir(this.#root)).filter((name) => name.startsWith(`${key}.`));
+      return names.includes(`${key}.json`) && names.length > 1;
+    });
+  }
+  /** Remove the entries of these keys (VoxSpindle's files only). */
+  delete(keys: readonly string[]): Promise<{ removed: number }> {
+    return this.#serial(async () => {
+      const wanted = new Set(keys.filter((key) => keyPattern.test(key)));
+      let removed = 0;
+      for (const entry of await this.#entries()) {
+        if (!wanted.has(entry.key)) continue;
+        for (const file of entry.files) await unlink(join(this.#root, file)).catch(() => {});
+        this.#forget(entry.key);
+        removed++;
+      }
+      return { removed };
+    });
+  }
   /** Remove every cache entry (VoxSpindle's files only). */
   clear(): Promise<{ removed: number }> {
     return this.#serial(async () => {
       const entries = await this.#entries();
       for (const entry of entries) for (const file of entry.files) await unlink(join(this.#root, file)).catch(() => {});
+      this.#index = undefined;
       return { removed: entries.length };
     });
   }
@@ -327,7 +400,7 @@ export class SpeechCache {
 /** What the Director needs from run storage (a Workspace's `runs/`, or none in a transient runtime). */
 export type RunStorage = Pick<RunStore, "list" | "read" | "write" | "writeAudio" | "audio" | "absolute" | "delete">;
 /** What the Director needs from a speech cache (a Workspace's `cache/speech/`, or memory in a transient runtime). */
-export type SpeechCacheStorage = Pick<SpeechCache, "get" | "put" | "stats" | "prune" | "clear" | "bounds">;
+export type SpeechCacheStorage = Pick<SpeechCache, "get" | "put" | "has" | "keys" | "delete" | "stats" | "prune" | "clear" | "bounds">;
 
 /** A transient runtime keeps runs only in memory: saving one needs a Workspace (PRJ-008). */
 export function transientRuns(): RunStorage {
@@ -375,6 +448,20 @@ export class MemorySpeechCache implements SpeechCacheStorage {
     this.#entries.delete(key);
     this.#entries.set(key, { ...entry, bytes: entry.bytes.slice() });
     this.#enforce(this.#bounds);
+  }
+  async has(key: string): Promise<boolean> {
+    if (!this.#open()) throw closedError("workspace.cache");
+    return this.#entries.has(key);
+  }
+  async keys(): Promise<Set<string>> {
+    if (!this.#open()) throw closedError("workspace.cache");
+    return new Set(this.#entries.keys());
+  }
+  async delete(keys: readonly string[]): Promise<{ removed: number }> {
+    if (!this.#open()) throw closedError("workspace.cache");
+    let removed = 0;
+    for (const key of keys) if (this.#entries.delete(key)) removed++;
+    return { removed };
   }
   async stats(): Promise<CacheStats & { problems: string[] }> {
     return { entries: this.#entries.size, bytes: this.#bytes(), ...this.#bounds, problems: [] };

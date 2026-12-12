@@ -5,10 +5,14 @@ import type { AssetIntegrity, AssetInput, AudioAsset, CapabilityOptions, Charact
   LlmProvider, ModelCapabilities, ModelDiscovery, ModuleBinding, ModuleBindingInput, ModuleSlot, OpenConfigurationOptions,
   PresetChanges, PresetGenerationOptions, PresetInput, PromptDefinition, ProviderDetection, ProviderInstance, ProviderKind, ReadinessIssue, RemoteVoice, SaveConfigurationOptions, ServiceChanges,
   ServiceDefinition, ServiceDiscovery, ServiceInput, ServiceTestResult, SpeechAudio, SpeechCheckOptions, SpeechReadiness, SpeechRequest,
-  LongSpeech, LongSpeechOptions, SpeechDelivery, SpeechTarget, TextChunks, TtsProvider, TtsRequest, ValidationIssue, ValidationReport, VoiceCatalog, VoiceChanges, VoiceFilter,
+  LongSpeech, LongSpeechOptions, SpeechDelivery, SpeechTarget, TextChunks, SegmentationMode, SpeechBatchItem, SpeechIdentity, SpeechItemResult,
+  SpeechLookup, SpeechOperation, SpeechOperationOptions, SpeechStore, SpeechStream, SpeechStreamRequest, SuppliedSegment, TtsProvider, TtsRequest, ValidationIssue, ValidationReport, VoiceCatalog, VoiceChanges, VoiceFilter,
   VoiceDiscovery, VoiceIdentity, VoiceImportOptions, VoiceImportResult, VoiceInput, VoicePreset, VoiceProfile } from "../../contracts/index.js";
 import { wavInfo, wavLayout } from "../audio/wav.js";
 import { longSpeech, segmentText } from "../director/synthesis.js";
+import { priorityRank } from "../speech/runtime.js";
+import type { Schedule } from "../speech/runtime.js";
+import { speechOperations } from "../speech/operation.js";
 import { digestOf, filePath, readBounded, writeAtomic } from "../storage/file.js";
 import { checkPassword, decodeContainer, deriveKey, encodeContainer, maxContainerBytes, sniff, unseal } from "./container.js";
 import type { KeyMaterial } from "./container.js";
@@ -54,9 +58,12 @@ export interface PromptRunOptions {
 /** Library-internal access for Core modules (Director, long-form speech). Not part of the public API. */
 export interface ConfigurationInternals {
   readonly host: ConfigurationHost;
+  credentialVersion(ref: string): number;
   runPrompt(operation: string, prompt: PromptDefinition, variables: { [name: string]: string }, options: PromptRunOptions): Promise<PromptRun>;
   /** The LLM service and model a module would use. */
   llmOf(serviceId: string | undefined): { service: ServiceDefinition; model: string } | undefined;
+  /** `speech.generate` with a live scheduling priority (038): the unit pipeline's single service request. */
+  generate(request: SpeechRequest, schedule: Schedule): Promise<SpeechAudio>;
 }
 const internals = new WeakMap<object, ConfigurationInternals>();
 export function internalsOf(configuration: ProjectConfiguration): ConfigurationInternals {
@@ -162,6 +169,7 @@ export class ProjectConfiguration {
   #savedRevision = 0;
   #writes: Promise<unknown> = Promise.resolve();
   #secrets: Map<string, string>;
+  readonly #credentialVersions = new Map<string, number>();
   #key: KeyMaterial | undefined;
   /** Asset contents by SHA-256. Only contents named by the document's assets are saved. */
   #assets: Map<string, Uint8Array>;
@@ -183,9 +191,11 @@ export class ProjectConfiguration {
     this.#assets = file && "assets" in file && file.assets ? file.assets : new Map();
     internals.set(this, Object.freeze({
       host,
+      credentialVersion: (ref: string) => this.#credentialVersions.get(ref) ?? 0,
       runPrompt: (operation: string, prompt: PromptDefinition, variables: { [name: string]: string }, options: PromptRunOptions) =>
         this.#runPrompt(operation, prompt, variables, options),
       llmOf: (serviceId: string | undefined) => this.#llmOf(serviceId),
+      generate: (request: SpeechRequest, schedule: Schedule) => this.#generate("speech.generate", request, schedule),
     }));
   }
 
@@ -1089,6 +1099,8 @@ export class ProjectConfiguration {
       }
       if (this.#secrets.get(name) !== value) {
         this.#secrets.set(name, value);
+        const ref = `stored:${name}`;
+        this.#credentialVersions.set(ref, (this.#credentialVersions.get(ref) ?? 0) + 1);
         this.#revision++;
       }
       return { ref: `stored:${name}` };
@@ -1165,23 +1177,74 @@ export class ProjectConfiguration {
      * parameters. Drafts never change the configuration. No workspace, Director, LLM or prompt is involved. Not
      * retried.
      */
-    generate: async (request: SpeechRequest): Promise<SpeechAudio> => {
-      const operation = "speech.generate";
-      if (!isRecord(request) || typeof request.text !== "string" ||
-          (request.signal !== undefined && !(request.signal instanceof AbortSignal))) {
-        throw new FrameworkError("VALIDATION", operation, "Expected { presetId | voiceId | voice, text }");
+    generate: (request: SpeechRequest): Promise<SpeechAudio> => this.#generate("speech.generate", request),
+    /**
+     * Technical segmentation (M6) with the configured `technicalSegmentation` module (default `sentence-chunking`):
+     * ordered chunks of at most `maxCharacters` (the module's limit, never above the service's `maxInputCharacters`).
+     * No Director, LLM or network.
+     */
+    segment: (request: { text: string; mode?: SegmentationMode; maxCharacters?: number; minCharacters?: number; serviceId?: string;
+      signal?: AbortSignal }): Promise<TextChunks> => segmentText(this, request),
+    /**
+     * Long single-voice speech (M6): technical segmentation, one request per chunk in order (no retry, no fallback),
+     * then assembly with the configured `audioProcessing` module. No Director or LLM. Nothing is saved.
+     */
+    generateLong: (request: SpeechRequest & LongSpeechOptions): Promise<LongSpeech> => longSpeech(this, request),
+    /**
+     * (038) Incremental speech: the text is divided into units (sentences by default) that are generated through the
+     * context's scheduler and delivered as they complete, in input order by default. Iterate the result; leaving the
+     * loop early cancels it. No Director, LLM or Workspace.
+     */
+    stream: (request: SpeechStreamRequest): SpeechStream => this.#operations().stream(request),
+    /** (038) Many texts with their own voices, presets or drafts; one result per item, in input order by default. */
+    batch: (items: readonly SpeechBatchItem[], options?: SpeechOperationOptions): SpeechOperation<SpeechItemResult> =>
+      this.#operations().batch(items, options as Record<string, unknown>),
+    /** (038) Generate items into a store ahead of time (background priority, no audio retained in results). */
+    pregenerate: (items: readonly SpeechBatchItem[], options: SpeechOperationOptions & { store: SpeechStore }): SpeechOperation<SpeechItemResult> =>
+      this.#operations().pregenerate(items, options as unknown as Record<string, unknown>),
+    /** (038) The cache identity of a text spoken with a target: everything that affects synthesis, never a credential. No network. */
+    identity: (request: SpeechTarget & { text: string }): SpeechIdentity => this.#operations().identity(request),
+    /** (038) Whether every unit of a text (segmented as a stream would) is already in a store. No network. */
+    lookup: (request: SpeechTarget & { text: string | readonly SuppliedSegment[]; store: SpeechStore; segmentation?: SegmentationMode;
+      maxCharacters?: number; minCharacters?: number }): Promise<SpeechLookup> => this.#operations().lookup(request),
+  });
+
+  #speechOperations: ReturnType<typeof speechOperations> | undefined;
+  #operations(): ReturnType<typeof speechOperations> {
+    return this.#speechOperations ??= speechOperations(this, { assertOpen: (operation) => this.#open(operation) });
+  }
+
+  async #generate(operation: string, request: SpeechRequest, schedule?: Schedule): Promise<SpeechAudio> {
+    if (!isRecord(request) || typeof request.text !== "string" ||
+        (request.signal !== undefined && !(request.signal instanceof AbortSignal)) ||
+        (request.priority !== undefined && !Object.hasOwn(priorityRank, request.priority))) {
+      throw new FrameworkError("VALIDATION", operation, "Expected { presetId | voiceId | voice, text }");
+    }
+    if (!request.text.trim()) throw new FrameworkError("VALIDATION", operation, "Enter some text to speak");
+    if (request.text.length > maxSpeechText) {
+      throw new FrameworkError("VALIDATION", operation, `Text is longer than ${maxSpeechText} characters`);
+    }
+    const { resolution, settings } = this.#resolveTarget(operation, request);
+    if (resolution.issues.length) throw this.#notReady(operation, resolution.issues);
+    const service = resolution.service!;
+    const prepared = resolution.request!;
+    if (request.signal?.aborted) throw new FrameworkError("CANCELLED", operation, "Request cancelled");
+    // Execution capacity (038): granted at once unless the context limits concurrency; the wait ends with the request's signal.
+    const runtime = this.#host.speech;
+    const rank = priorityRank[request.priority ?? "normal"];
+    const permit = runtime ? await runtime.acquire({ id: service.id, implementation: service.implementation,
+      ...(service.endpoint !== undefined && { endpoint: service.endpoint }) }, schedule ?? { rank: () => rank },
+      request.signal ? AbortSignal.any([request.signal, this.#lifetime.signal]) : this.#lifetime.signal).catch((cause) => {
+      if (this.#closed && cause instanceof FrameworkError && cause.code === "CANCELLED") {
+        throw new FrameworkError("CLOSED", operation, "The configuration was closed while the request was waiting", { cause });
       }
-      if (!request.text.trim()) throw new FrameworkError("VALIDATION", operation, "Enter some text to speak");
-      if (request.text.length > maxSpeechText) {
-        throw new FrameworkError("VALIDATION", operation, `Text is longer than ${maxSpeechText} characters`);
-      }
-      const { resolution, settings } = this.#resolveTarget(operation, request);
-      if (resolution.issues.length) throw this.#notReady(operation, resolution.issues);
-      const service = resolution.service!;
-      const prepared = resolution.request!;
-      if (request.signal?.aborted) throw new FrameworkError("CANCELLED", operation, "Request cancelled");
-      const started = performance.now();
-      return this.#withInstance(operation, service, request.signal, async (instance, signal) => {
+      throw cause;
+    }) : undefined;
+    const started = performance.now();
+    let outcome: "completed" | "failed" | "cancelled" = "failed";
+    let audioSeconds: number | undefined;
+    try {
+      const result = await this.#withInstance(operation, service, request.signal, async (instance, signal) => {
         const tts = instance as TtsProvider;
         const { capabilities } = tts;
         if (prepared.instructions && capabilities.presentationInstructions === false && resolution.capabilities?.instructions !== "supported") {
@@ -1220,22 +1283,22 @@ export class ProjectConfiguration {
           ...(audio && { audio }),
           settings: Object.freeze(settings!), textLength: [...request.text].length,
           elapsedMs: Math.round(performance.now() - started),
+          ...(permit && permit.queuedMs > 0 && { queuedMs: permit.queuedMs }),
         });
       });
-    },
-    /**
-     * Technical segmentation (M6) with the configured `technicalSegmentation` module (default `sentence-chunking`):
-     * ordered chunks of at most `maxCharacters` (the module's limit, never above the service's `maxInputCharacters`).
-     * No Director, LLM or network.
-     */
-    segment: (request: { text: string; maxCharacters?: number; serviceId?: string; signal?: AbortSignal }): Promise<TextChunks> =>
-      segmentText(this, request),
-    /**
-     * Long single-voice speech (M6): technical segmentation, one request per chunk in order (no retry, no fallback),
-     * then assembly with the configured `audioProcessing` module. No Director or LLM. Nothing is saved.
-     */
-    generateLong: (request: SpeechRequest & LongSpeechOptions): Promise<LongSpeech> => longSpeech(this, request),
-  });
+      outcome = "completed";
+      audioSeconds = (result.audio?.durationSeconds as number | undefined) ?? (result.format === "wav" ? (() => {
+        const layout = wavLayout(result.bytes);
+        return layout?.supported ? wavInfo(result.bytes, layout).durationSeconds : undefined;
+      })() : undefined);
+      return result;
+    } catch (cause) {
+      if (cause instanceof FrameworkError && (cause.code === "CANCELLED" || cause.code === "CLOSED")) outcome = "cancelled";
+      throw cause;
+    } finally {
+      permit?.release(outcome, { generationMs: performance.now() - started, ...(audioSeconds !== undefined && { audioSeconds }) });
+    }
+  }
 
   /** The first reason, as the error speech operations throw. */
   #notReady(operation: string, issues: readonly ReadinessIssue[]): FrameworkError {
@@ -1251,7 +1314,8 @@ export class ProjectConfiguration {
     this.#open(operation);
     if (!isRecord(target)) throw new FrameworkError("VALIDATION", operation, "A speech target is required: presetId, voiceId or voice");
     const chosen = ["presetId", "voiceId", "voice"].filter((key) => target[key] !== undefined);
-    const extra = Object.keys(target).find((key) => !["presetId", "voiceId", "voice", "prompt", "parameters", "delivery", "text", "signal"].includes(key));
+    const extra = Object.keys(target).find((key) => !["presetId", "voiceId", "voice", "prompt", "parameters", "delivery", "text", "signal",
+      "priority"].includes(key));
     if (extra) throw new FrameworkError("VALIDATION", operation, `"${extra}" is not part of a speech target`);
     if (chosen.length !== 1) throw new FrameworkError("VALIDATION", operation, "Name exactly one of presetId, voiceId or voice");
     const document = this.#document;

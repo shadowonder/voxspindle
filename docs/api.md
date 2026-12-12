@@ -24,6 +24,7 @@ Creates an independent Library instance. Several instances can coexist. Close ea
 | `behaviors` | `{ technicalSegmentation?, audioDecoder? }`: replace the text splitter used for long text or the audio decoder. |
 | `audio` | Options of the default decoder: `{ ffmpeg?: string \| false }` (path to FFmpeg, or `false` to never use it). |
 | `resources` | Lifecycle objects to close with the instance (`ownership: "owned"`) or only borrow. |
+| `speech` | Context-wide speech limits `{ concurrency?, resources?, defaults? }`: at most `concurrency` (1–256) TTS requests at once across every API of this instance, and per-resource limits `{ id, concurrency (1–64), endpoints?, services? }` (a service is matched by endpoint or ID; the first match wins). Default: no limits (requests start immediately). `defaults` sets option defaults for every stream, batch and pre-generation (`concurrency`, `order`, `buffer`, `store`, `cache`, `segmentation`, `maxCharacters`, `minCharacters`, `pacing`); an operation's own options win. See [Streaming, batches and pre-generation](speech-runtime.md#concurrency-and-limits). |
 
 Unknown options are refused with `VALIDATION`.
 
@@ -39,7 +40,11 @@ Unknown options are refused with `VALIDATION`.
 | `workspaces` | [Workspaces](#workspaces). |
 | `scripts` | [Scripts](#scripts): pure Script operations. |
 | `audio` | [Audio](#audio) operations. |
-| `close()` | Closes open Workspaces and releases providers. Later calls fail with `CLOSED`. Returns `{ released, failedResources }`. |
+| `speech.stats()` | No network. The scheduler now and since the start: `active`, `queued` (and `queuedByPriority`), `resources` (`{ id, limit?, active, queued }`), `inFlight` shared requests, unfinished `operations`, `limits` and `totals` (requests, completed, failed, cancelled, cacheHits, cacheMisses, shared, queuedMs, maxQueuedMs, generationMs, audioSeconds). |
+| `speech.configure(limits)` | Replaces the context limits and operation defaults (same shape as the `speech` option). Running requests continue; waiting ones are re-evaluated; running operations keep their options. |
+| `speech.stores.memory(bounds?)` | A speech store in memory (default 64 MiB, 1,000 entries). `close()` releases it; it is also released with the instance. |
+| `speech.stores.open(directory, bounds?)` | A speech store in a folder you choose (created if its parent exists; default 512 MiB, 4,000 entries). Survives restarts. Same files as a Workspace's speech cache. |
+| `close()` | Cancels streams, batches and pre-generations and waiting speech requests, closes open Workspaces and speech stores and releases providers. Later calls fail with `CLOSED`. Returns `{ released, failedResources }`. |
 
 `createDefaultAudioDecoder(options?)` returns the built-in decoder (native WAV plus optional FFmpeg) for use in your own `behaviors.audioDecoder` wrapper.
 
@@ -137,11 +142,38 @@ Unknown options are refused with `VALIDATION`.
 |---|---|
 | `check(target, { evidence? })` | No network. `{ ready, issues, settings?, capabilities? }`. Issues have `code`, `kind` (`unsupported`, `unknown`, `missing`, `invalid`), `field` and `message`. Pass `services.discover`/`discoverVoices` results as `evidence` to also catch unlisted models or speakers. |
 | `resolve(target)` | No network. The exact effective settings (`EffectiveSpeechSettings`), or throws the first reason it is not ready. |
-| `generate({ ...target, text, signal? })` | Generates. One request, no retry. Returns `SpeechAudio` `{ bytes, format, mimeType, audio?, settings, textLength, elapsedMs }`. Drafts never change the configuration. |
-| `segment({ text, maxCharacters?, serviceId? })` | No network. Chunks the configured splitter would produce. |
-| `generateLong({ ...target, text, maxCharacters?, onProgress?, signal? })` | Generates, one request per chunk in order, then joins the audio. Returns `LongSpeech` (assembled WAV plus `chunks` and `settings`). Nothing is saved. |
+| `generate({ ...target, text, priority?, signal? })` | Generates. One request, no retry. Returns `SpeechAudio` `{ bytes, format, mimeType, audio?, settings, textLength, elapsedMs, queuedMs? }`. `queuedMs` is present when the request waited for capacity under context limits. Drafts never change the configuration. |
+| `segment({ text, mode?, maxCharacters?, minCharacters?, serviceId? })` | No network. Without `mode`: the chunks the configured splitter would produce (unchanged). With `mode` (`sentence`, `paragraph`, `technical`, `none`): the units a stream would generate, each with `after` (the boundary that follows) and `pauseAfterMs`. |
+| `generateLong({ ...target, text, maxCharacters?, priority?, onProgress?, signal? })` | Generates, one request per chunk in order, then joins the audio. Returns `LongSpeech` (assembled WAV plus `chunks` and `settings`). Nothing is saved. |
+| `stream({ ...target, text, ...options })` | Generates. Incremental speech: returns a `SpeechStream` that yields `SpeechSegment`s as they are ready. `text` may be a string or caller-supplied units. See [operation options](#speech-operations). |
+| `batch(items, options?)` | Generates. One `SpeechItemResult` per item `{ id?, presetId \| voiceId \| voice, text, delivery?, segmentation? }`; invalid items fail alone. |
+| `pregenerate(items, { store, ...options })` | Generates into `store` at `background` priority; results keep no audio. `cache` must be `use` or `refresh`. Its summary's `missing` counts completed units no longer in the store when it finished (removed by the store's bounds). |
+| `identity({ ...target, text })` | No network. `SpeechIdentity` `{ key, fingerprint, text, settings }`: the store key of a unit. Never contains credentials. |
+| `lookup({ ...target, text, store, segmentation?, maxCharacters?, minCharacters? })` | No network. Whether every unit of the text is in `store`, with each unit's key. |
 
 A target is one of `{ presetId }`, `{ voiceId, prompt?, parameters? }` or `{ voice: VoiceDraft, prompt?, parameters? }` (an unsaved Voice, including reference audio bytes), plus an optional temporary `delivery: { instructions?, parameters?: { speed? } }`.
+
+#### Speech operations
+
+`stream`, `batch` and `pregenerate` (also on `workspace.speech` and `workspace.scripts.stream`) return a `SpeechOperation`: iterate it with `for await` (once; leaving the loop early cancels it), `done` (the `SpeechOperationSummary`, never rejects), `progress()`, `cancel(indexOrId?)`, `collect()` and `drain()` (generate without keeping audio). A stream also has `assemble()` (one WAV with pauses, only when every segment completed). Without `retain`, an operation has one consumer: `collect()`, `assemble()` or `drain()` after iterating is refused with `VALIDATION`.
+
+Visibility, all optional to use: `manifest` (a promise of the `SpeechManifest`: every unit the operation will execute, with its text, `sourceRange`, key, effective settings and pause, before any audio exists; rejects with the preparation error), `snapshot()` (the `SpeechUnitStatus` of every unit: `waiting`, `queued`, `active`, `completed`, `failed` or `cancelled`, with `source`, `delivered`, timings and `error`) and `watch(listener)` (synchronous `prepared`, `unit`, `delivered` and `finished` events with a rising `sequence`; returns a function that stops listening). See [See what will run](speech-runtime.md#see-what-will-run).
+
+Options, all optional:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `concurrency` | 1 | Units of this operation generated at the same time (1–16). Context limits still apply. |
+| `priority` | `normal` (`background` for `pregenerate`) | `realtime`, `normal` or `background`: order of waiting requests. Running requests are never interrupted. |
+| `order` | `input` | `input` or `completion`. Failed and cancelled results are delivered in their place. |
+| `buffer` | 8 | Results with audio generated ahead of the consumer (1–256, at least `concurrency`). |
+| `store`, `cache` | none, `use` | A speech store and how to use it (`use`, `refresh`, `bypass`). Workspace operations use the Workspace's cache by default. |
+| `segmentation`, `maxCharacters`, `minCharacters` | `sentence`, service limit, 12 | How text is divided. |
+| `pacing` | 700 / 0 / 120 ms | Pauses after paragraphs, sentences and technical splits. |
+| `retain` | `false` | Keep every result and its audio: generation never waits for the consumer, and `collect()` and `assemble()` can be repeated. |
+| `signal`, `onProgress` | | Cancel; observe progress. |
+
+Unknown options are refused with `VALIDATION`. Segments and batch results carry `operation` (the operation's `id`), `unit` and `sourceRange` (`{ start, end, ranges }`, UTF-16 half-open positions in the operation's source text; joining the `ranges` gives exactly the spoken text). Equivalent `use` requests in flight are sent once and shared (never between different credentials); see [Streaming, batches and pre-generation](speech-runtime.md).
 
 ## Workspaces
 
@@ -171,7 +203,7 @@ A target is one of `{ presetId }`, `{ voiceId, prompt?, parameters? }` or `{ voi
 
 **`characters`** — `list({ name? })` (name or alias, case-insensitive), `get(id)`, `create({ id?, name, aliases?, description?, attributes?, voice? })`, `update(id, changes)`, `delete(id)`, `assign(id, { voiceId } | { presetId } | null)`, `validate(id?)`, `checkAttributes(values)`, `resolve(id)` (the Character with its own, its Voice's and its Preset's attributes kept apart). `assign` sets the Casting used by every Script in the Workspace. Attribute values are checked against the configuration's definitions. Writes immediately.
 
-**`speech`** — `check({ characterId })` (no network), `generate({ characterId, text, save?, signal? })` (one request with the Character's Casting), `generateLong({ characterId, text, cache?, save?, maxCharacters?, onProgress?, signal? })`. Nothing is written unless `save`.
+**`speech`** — `check({ characterId })` (no network), `generate({ characterId, text, save?, priority?, signal? })` (one request with the Character's Casting), `generateLong({ characterId, text, cache?, save?, maxCharacters?, priority?, onProgress?, signal? })`. Nothing is written unless `save`. `stream({ characterId \| target, text, ...options })`, `batch(items, options?)` (items may use `characterId`), `pregenerate(items, options?)`, `identity(...)` and `lookup(...)` work as on the configuration, with the Character's Casting and the Workspace's `cache` as the default store.
 
 **`generations`** (saved single-character speech) — `list({ characterId? })`, `get(id)`, `save(speech)` (writes `audio/<id>.<format>` and a record; at most once per result), `audio(id)`, `audioPath(id)`, `delete(id)`, `verify()`.
 
@@ -184,11 +216,12 @@ A target is one of `{ presetId }`, `{ voiceId, prompt?, parameters? }` or `{ voi
 | `rename(id, name)`, `delete(id)` | Deleting a Script keeps its saved runs. |
 | `plan(script)` | No network. Compiles the Script into a Speech Plan with targets, Casting, narration and effective delivery resolved. |
 | `check(script)` | No network. `{ ready, issues }`. For example `speaker.unresolved` when text has no actor and there is no narrator. |
-| `execute(script, { range?, save?, name?, cache?, concurrency?, onProgress?, signal? })` | Generates. Compiles and executes the whole Script, or the spoken segments overlapping `range`. Returns a `DirectorRun`. Not ready: `VALIDATION`, naming the part, its text and actor, before any request. `save` writes the run under `runs/<id>/` as it progresses (not in a transient Workspace). `concurrency` 1–4 (default 1). |
+| `stream(script, { range?, run?, ...options })` | Generates. Streams the Script (or the parts overlapping `range`) as `SpeechSegment`s: each part with its actor, divided into sentences, with the Script's pauses; segments carry `segmentId`, `characterId` and a `sourceRange` in the Script's text. Its manifest has `source` (the Script text, `sha256`, `id`, `name`, `revision`) and the executed `plan`. `run: true` or `run: { save?, name? }` records a `DirectorRun` from the generated audio, returned by `await stream.run()`; `save` writes each segment's audio as it completes (not in a transient Workspace). Not ready: `VALIDATION` before any request. Default store: the Workspace's cache. |
+| `execute(script, { range?, save?, name?, cache?, concurrency?, priority?, onProgress?, signal? })` | Generates. Compiles and executes the whole Script, or the spoken segments overlapping `range`. Returns a `DirectorRun`. Not ready: `VALIDATION`, naming the part, its text and actor, before any request. `save` writes the run under `runs/<id>/` as it progresses (not in a transient Workspace). `concurrency` 1–4 (default 1). |
 
 **`runs`** (saved runs) — `list({ scriptId? })` (newest first), `get(id)`, `save(run, { name? })`, `audio(id, segmentId?)` (bytes of the assembled output or one segment), `audioPath(id, segmentId?)`, `delete(id)`, `import(source, run)` (copy an in-memory run from another Workspace without generating again).
 
-**`cache`** (speech cache under `cache/speech/`) — `stats()` (`{ entries, bytes, maxBytes, maxEntries, problems }`), `prune({ maxBytes?, maxEntries? })`, `clear()`. Entries are keyed by voice settings and exact text, never by credentials, and are validated before reuse.
+**`cache`** (speech cache under `cache/speech/`, a `SpeechStore` of kind `workspace`) — `stats()` (`{ entries, bytes, maxBytes, maxEntries, problems }`), `prune({ maxBytes?, maxEntries? })`, `clear()`, and the store operations `has(key)`, `get(key)`, `put(identity, audio)`, `delete(keys)`, `keys()`. Entries are keyed by voice settings and exact text, never by credentials, and are validated before reuse; the least recently used entries are removed to keep the bounds. Pass it as `store` to any speech operation.
 
 **`context`** (Director Context) — `get()`, `update(text | json)` (at most 32 KiB; replaces the content), `clear()`. Stored in `context.json`. Director modules read it; it never changes Characters or Casting.
 
@@ -253,6 +286,10 @@ A target is one of `{ presetId }`, `{ voiceId, prompt?, parameters? }` or `{ voi
 | `VoiceIdentity`, `VoicePreset`, `PresetDirectorPermissions` | See [Configurations](#projectconfiguration). |
 | `ModelCapabilities`, `CapabilitySupport`, `ReferenceAudioRequirements` | `sources` tells where facts came from: `remote`, `profile` (a known model profile) or `configured` (service parameters). |
 | `SpeechTarget`, `SpeechRequest`, `SpeechAudio`, `SpeechReadiness`, `ReadinessIssue`, `EffectiveSpeechSettings`, `SpeechDelivery` | Single-voice speech. |
+| `SpeechRuntimeOptions`, `SpeechOperationDefaults`, `SpeechResourceLimit`, `SpeechPriority`, `SpeechRuntimeStats` | Context limits, operation defaults, priorities and statistics. |
+| `SpeechOperation`, `SpeechStream`, `SpeechOperationOptions`, `SpeechStreamRequest`, `SpeechBatchItem`, `SpeechSegment`, `SpeechItemResult`, `SpeechUnitFacts`, `SpeechOperationProgress`, `SpeechOperationSummary`, `SpeechSource`, `SpeechResultStatus`, `SpeechFailure`, `SegmentationMode`, `SegmentBoundary`, `SuppliedSegment` | Streams, batches and pre-generation. `source` is `generated`, `cache` or `shared`. |
+| `SpeechManifest`, `SpeechUnitPlan`, `SpeechResultPlan`, `SpeechSourceSnapshot`, `SpeechSourceMapping`, `SpeechUnitState`, `SpeechUnitStatus`, `SpeechOperationSnapshot`, `SpeechOperationEvent`, `ScriptStream`, `ScriptStreamOptions` | What an operation executes, where each unit is in the source, unit states and events, Script streams with runs. |
+| `SpeechStore`, `OwnedSpeechStore`, `SpeechIdentity`, `CachedSpeech`, `SpeechLookup` | Speech stores and cache identity. |
 | `Script`, `ScriptRange`, `ScriptTarget`, `ScriptAssignment`, `ScriptOmission`, `ScriptPause`, `ScriptPacing`, `ScriptChange`, `TextRange` | `Script.version` is 1, or 2 while a range carries a Director `direction`. `revision` counts saves. |
 | `Character`, `VoiceAssignment`, `DirectorContext` | Workspace content. |
 | `SpeechPlan`, `PlanSegment`, `PlanCharacter`, `PlanIssue`, `SegmentDirection` | Plans are plain JSON. `segment.delivery` is what will be sent; `segment.unsupported` lists direction the actor cannot express. |

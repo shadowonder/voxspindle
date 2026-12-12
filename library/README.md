@@ -62,6 +62,7 @@ try {
 | Script | Text plus explicit range assignments, omissions, pauses and pacing. Manual Scripts never need an LLM. |
 | Workspace | Scripts, Characters and their Casting, Director Context, saved runs and a cache. Persistent in a folder, or transient in memory. |
 | Director | Optional: plans speakers, Characters and direction for a Script. You apply its proposals explicitly. |
+| Speech runtime | Speak while generating (`speech.stream`), batches, pre-generation into speech stores you keep, shared requests in flight, context-wide concurrency limits and priorities for every TTS request, and an inspectable execution manifest with exact source ranges and unit states. Opt-in. |
 
 Built-in providers: `qwen-mlx`, `mlx-audio` (Kokoro), `openai-speech`, `cosyvoice`, `elevenlabs` for speech, and `openai-chat` for Director. Custom TTS and LLM providers, Director modules and secret resolvers can be registered in `createVoxSpindle`.
 
@@ -71,6 +72,7 @@ The `docs/` folder of the VoxSpindle repository (https://github.com/shadowonder/
 
 - `sdk.md`: complete programs for every main workflow;
 - `api.md`: API reference;
+- `speech-runtime.md`: streaming, batches, priorities, speech stores, pre-generation, manifests, source ranges and unit states;
 - `providers.md`: providers, models and capabilities;
 - `extending.md`: custom providers and Director modules;
 - `files-and-portability.md` and `troubleshooting.md`.

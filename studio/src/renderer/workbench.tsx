@@ -7,6 +7,7 @@ import { ErrorBox, Field, Modal, message } from "./common.tsx";
 import { actorColor, documentSpans, fragments, pointOffset, selectionScope, sentenceAt } from "./annotations.ts";
 import { directorLabel } from "./director.tsx";
 import type { Player } from "./preview.tsx";
+import { checkDecorationGeometry, generationState, prototypeScript } from "./live-prototype.ts";
 
 const proposalTextOf = (proposal: unknown) => Array.isArray(proposal)
   ? proposal.map((item: { slot: string; text: string }) => `${item.slot}:\n${item.text}`).join("\n\n") : "";
@@ -37,6 +38,12 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
   const submitted = useRef(script.source.text);
   const documentId = useRef(script.id);
   const [hover, setHover] = useState<number>();
+  const [demo, setDemo] = useState(false);
+  const [demoTick, setDemoTick] = useState(0);
+  const [demoCursor, setDemoCursor] = useState(0);
+  const [demoPaused, setDemoPaused] = useState(false);
+  const [demoFollow, setDemoFollow] = useState(false);
+  const [layoutEvidence, setLayoutEvidence] = useState<string>();
   // The native selection (UTF-16, half-open). Collapsed, it is the caret, whose sentence is the active sentence: a
   // presentation state only, never a Script annotation and never a native "select the sentence" (M10).
   const [sel, setSel] = useState<{ start: number; end: number; focused: boolean }>({ start: 0, end: 0, focused: false });
@@ -57,7 +64,7 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
   }, []);
   useEffect(() => {
     if (documentId.current !== script.id || textRef.current === submitted.current) setText(script.source.text);
-    if (documentId.current !== script.id) { setChoice(undefined); setName(script.name); }
+    if (documentId.current !== script.id) { setChoice(undefined); setName(script.name); setDemo(false); setDemoTick(0); setDemoCursor(0); setLayoutEvidence(undefined); }
     documentId.current = script.id;
   }, [script.id, script.source.sha256]);
   useEffect(() => { if (nameRef.current === submittedName.current) setName(script.name); }, [script.name]);
@@ -220,6 +227,30 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
       color: target ? actorColor("presetId" in target ? target.presetId : `voice:${target.voiceId}`) : undefined, unresolved: (!!range?.characterId && !character?.voice) || wb.pendingRanges.some((item) => item.start <= at && item.end > at) };
   };
   const synced = text === script.source.text;
+  const demoRanges = synced ? wb.sentences : [];
+  useEffect(() => {
+    if (!demo || demoTick >= 26) return;
+    const timer = setTimeout(() => setDemoTick((value) => value + 1), 950);
+    return () => clearTimeout(timer);
+  }, [demo, demoTick]);
+  useEffect(() => {
+    if (!demo || demoPaused || demoCursor >= demoRanges.length || generationState(demoCursor, demoTick) !== "ready") return;
+    const timer = setTimeout(() => setDemoCursor((value) => value + 1), 1700);
+    return () => clearTimeout(timer);
+  }, [demo, demoPaused, demoCursor, demoTick, demoRanges.length]);
+  useEffect(() => {
+    if (!demo || !demoFollow || demoPaused || !synced || composing.current || sel.start !== sel.end || demoCursor >= demoRanges.length) return;
+    const input = editor.current, mirror = doc.current;
+    const target = mirror?.querySelector<HTMLElement>(`[data-demo-index="${demoCursor}"]`);
+    if (!input || !mirror || !target) return;
+    const first = target.getClientRects()[0], viewport = input.getBoundingClientRect();
+    if (!first) return;
+    const top = viewport.top + 48, bottom = viewport.bottom - 64;
+    if (first.top < top || first.bottom > bottom) {
+      input.scrollTop += first.top < top ? first.top - top : first.bottom - bottom;
+      mirror.scrollTop = input.scrollTop;
+    }
+  }, [demo, demoFollow, demoPaused, demoCursor, demoTick, synced, sel.start, sel.end, demoRanges.length]);
   const selected = sel.start !== sel.end && synced ? selectionScope(text, wb.sentences, sel.start, sel.end) : undefined;
   const active = sel.focused && sel.start === sel.end && synced ? sentenceAt(wb.sentences, sel.start) : undefined;
   const attention = !!wb.plan && (wb.plan.characters.some((item) => item.status !== "existing") || wb.notices.length > 0) || !!proposalTextOf(wb.proposal);
@@ -266,12 +297,16 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
     <div className="wb-stage">
       <div className="unified-editor">
         <div ref={doc} className="annotation-layer editor-text" aria-hidden="true" data-testid="wb-annotations">
-          {synced ? documentSpans(text.length, wb.sentences).map((sentence, index) => <span key={index} className={!sentence.sentence ? ""
-            : `sentence${wb.sentences[hover ?? -1]?.start === sentence.start ? " hovered" : ""}${active?.start === sentence.start ? " active" : ""}`}>
+          {synced ? documentSpans(text.length, wb.sentences).map((sentence, index) => {
+            const demoIndex = sentence.sentence ? wb.sentences.findIndex((item) => item.start === sentence.start) : -1;
+            const generation = demo && demoIndex >= 0 ? generationState(demoIndex, demoTick) : undefined;
+            const playback = demo && demoIndex >= 0 ? demoIndex < demoCursor ? "played" : demoIndex === demoCursor ? demoPaused ? "paused" : generation === "ready" ? "playing" : "waiting" : "not-played" : undefined;
+            return <span key={index} data-demo-index={demoIndex >= 0 ? demoIndex : undefined} className={!sentence.sentence ? ""
+              : `sentence${wb.sentences[hover ?? -1]?.start === sentence.start ? " hovered" : ""}${active?.start === sentence.start ? " active" : ""}${generation ? ` demo-${generation}` : ""}${playback ? ` playback-${playback}` : ""}`}>
             {fragments(sentence.start, sentence.end, [...script.ranges, ...script.omissions, ...wb.pendingRanges]).map((part) => {
               const actor = actorFor(part.start); const omitted = script.omissions.some((item) => item.start <= part.start && item.end > part.start);
               return <span key={part.start} className={`annotation ${actor.color ? "assigned" : ""} ${omitted ? "omitted" : ""} ${actor.unresolved ? "unresolved" : ""}`} style={actor.color ? { backgroundColor: actor.color } : undefined}>{text.slice(part.start, part.end)}</span>;
-            })}</span>) : text}<span>{"\n"}</span>
+            })}</span>}) : text}<span>{"\n"}</span>
         </div>
         <textarea ref={editor} className="source-editor editor-text" data-testid="wb-source" aria-label="Script source" spellCheck={false} value={text} disabled={!!wb.job}
           placeholder="Paste or write your Script…" onSelect={(event) => track(event.currentTarget)} onKeyUp={(event) => track(event.currentTarget)}
@@ -280,6 +315,7 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
           onCompositionEnd={(event) => { composing.current = false; textRef.current = event.currentTarget.value; setText(textRef.current); void flush().catch((cause) => setError(message(cause))); }}
           onChange={(event) => { textRef.current = event.target.value; setText(event.target.value); track(event.target); setChoice(undefined); reportDraft(wb.opening, event.target.value !== script.source.text); }}
           onScroll={(event) => { if (doc.current) { doc.current.scrollTop = event.currentTarget.scrollTop; doc.current.scrollLeft = event.currentTarget.scrollLeft; } }}
+          onWheel={() => setDemoFollow(false)}
           onMouseDown={(event) => {
             if (event.button === 2 && !event.shiftKey) {
               contextSelection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd, source: textRef.current };
@@ -369,6 +405,26 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
       <button className="quiet" disabled={!wb.run?.output || busy} onClick={async () => {
         try { await call("workbenchExport", { opening: wb.opening, run: wb.run!.id, fileName: script.name.replace(/[/\\:]/g, "-") || "speech" }); } catch (cause) { setError(message(cause)); }
       }}>Export…</button>
+    </div>
+    <div className="demo-controls" data-testid="live-prototype">
+      <button className="quiet" data-testid="demo-toggle" onClick={() => { setDemo(!demo); setDemoTick(0); setDemoCursor(0); setDemoPaused(false); }}>{demo ? "Close live preview" : "Explore live preview"}</button>
+      {demo && <><span className="muted">Simulated · no audio</span>
+        {!text && <button className="secondary" onClick={() => { textRef.current = prototypeScript; setText(prototypeScript); reportDraft(wb.opening, true); }}>Insert sample Script</button>}
+        <span>Generated {demoRanges.filter((_, index) => generationState(index, demoTick) === "ready").length}/{demoRanges.length}</span>
+        <progress aria-label="Simulated generation progress" value={demoRanges.filter((_, index) => generationState(index, demoTick) === "ready").length} max={Math.max(1, demoRanges.length)} />
+        <span>Playback {Math.min(demoCursor, demoRanges.length)}/{demoRanges.length}{demoCursor < demoRanges.length && generationState(demoCursor, demoTick) !== "ready" ? " · Waiting for next segment" : ""}</span>
+        <button className="quiet" onClick={() => setDemoPaused(!demoPaused)}>{demoPaused ? "Resume" : "Pause"}</button>
+        <button className="quiet" onClick={() => setDemoCursor((value) => Math.max(0, value - 1))}>Back</button>
+        <button className="quiet" onClick={() => setDemoCursor((value) => Math.min(demoRanges.length, value + 1))}>Skip / Forward</button>
+        <button className="quiet" disabled={!demoRanges.length} onClick={() => { setDemoTick(1000); setDemoCursor((value) => Math.min(demoRanges.length - 1, value + 30)); }}>Jump later</button>
+        <label className="check"><input type="checkbox" checked={demoFollow} onChange={(event) => setDemoFollow(event.target.checked)} />Follow playback</label>
+        <button className="quiet" onClick={() => {
+          if (!doc.current) return;
+          const result = checkDecorationGeometry(doc.current);
+          setLayoutEvidence(`${result.characters} UTF-16 positions · ${result.moved} moved · ${result.linesBefore}/${result.linesAfter} visual lines`);
+        }}>Check text layout</button>
+        {layoutEvidence && <span data-testid="demo-layout" role="status">{layoutEvidence}</span>}
+      </>}
     </div>
     {failed.length > 0 && <div className="run-problem" role="alert" data-testid="wb-run-problem">
       <strong>{wb.run!.completed} of {wb.run!.total} parts generated. {failed.length === 1 ? "One part" : `${failed.length} parts`} could not be completed.</strong>

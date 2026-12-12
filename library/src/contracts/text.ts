@@ -1,14 +1,7 @@
 // Deterministic text rules shared by Core validation and the built-in Strategies (M6). Pure functions, no I/O.
 
-/** Opening quotation marks and their closing partners. ASCII `"` opens and closes; straight `'` is never a delimiter. */
-export const quotePairs: Readonly<Record<string, string>> = Object.freeze({
-  "“": "”", "‘": "’", "「": "」", "『": "』", "﹁": "﹂", "＂": "＂",
-  "«": "»", "‹": "›", "\"": "\"",
-});
-
-const speakable = /[\p{L}\p{N}]/u;
-/** Whether a piece of text has anything to speak (a letter or digit). */
-export const hasSpeech = (text: string): boolean => speakable.test(text);
+import { hasSpeech, speechTextParts } from "./spoken.js";
+export { quotePairs, hasSpeech } from "./spoken.js";
 /** Length in Unicode code points. */
 export const codePoints = (text: string): number => { let count = 0; for (const _ of text) count++; return count; };
 
@@ -17,20 +10,9 @@ export const codePoints = (text: string): number => { let count = 0; for (const 
  * punctuation after the closing mark is kept). `transforms` names what was done, so the change is explicit.
  */
 export function speechTextOf(source: string): { text: string; transforms: string[] } {
-  const transforms: string[] = [];
-  let text = source.trim();
-  if (text !== source) transforms.push("trim");
-  const close = quotePairs[text[0] ?? ""];
-  if (close) {
-    const match = new RegExp(`^${escape(text[0]!)}([\\s\\S]*)${escape(close)}([\\p{P}\\s]*)$`, "u").exec(text);
-    if (match && (match[1]! + match[2]!).trim() && hasSpeech(match[1]!)) {
-      text = (match[1]!.trim() + match[2]!.trim()).trim();
-      transforms.push("quotes");
-    }
-  }
+  const { text, transforms } = speechTextParts(source);
   return { text, transforms };
 }
-const escape = (value: string) => value.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 
 const languageNames: Readonly<Record<string, string>> = Object.freeze({
   chinese: "zh", mandarin: "zh", cantonese: "zh", "中文": "zh", "汉语": "zh", "普通话": "zh", zh: "zh", "zh-cn": "zh", "zh-tw": "zh",

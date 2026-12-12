@@ -439,6 +439,7 @@ export * from "./workspace.js";
 export * from "./director.js";
 export * from "./text.js";
 export * from "./script.js";
+export * from "./speech.js";
 import type { DefaultPrompt, ModuleRunners } from "./director.js";
 import type { DetectionInput, LlmSettings, ModelCapabilities, ModuleSlot, ProviderDetection, ReferenceAudioRequirements,
   VoiceCatalog } from "./configuration.js";

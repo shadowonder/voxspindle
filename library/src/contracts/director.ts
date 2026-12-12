@@ -7,6 +7,7 @@ import type { CharacterAttributeDefinition, EffectiveSpeechSettings, LlmSettings
 import type { CharacterAttributeValue, CharacterChanges, CharacterInput, ConfigurationReference, GenerationRecord, VoiceAssignment,
   VoiceAssignmentInput } from "./workspace.js";
 import type { ScriptPacing, TextRange } from "./script.js";
+import type { SegmentBoundary, SpeechPriority } from "./speech.js";
 
 export type SegmentKind = "narration" | "dialogue";
 /** The stages of Director planning and execution, for progress and errors. */
@@ -464,6 +465,8 @@ export interface ExecuteRequest extends DirectorOptions {
   name?: string;
   /** Segments generated at the same time (1–4, default 1). */
   concurrency?: number;
+  /** (038) Scheduling priority of the requests (default normal). */
+  priority?: SpeechPriority;
 }
 export interface RegenerateRequest extends DirectorOptions {
   /** Segment IDs to generate again; or `range` (M7): the spoken segments overlapping a source range. */
@@ -473,6 +476,8 @@ export interface RegenerateRequest extends DirectorOptions {
   cache?: CacheMode;
   /** A revised plan with the same ID and segments, to accept changed settings. */
   plan?: SpeechPlan;
+  /** (038) Scheduling priority of the requests (default normal). */
+  priority?: SpeechPriority;
 }
 export interface SpeakRequest extends PlanRequest {
   /** Apply proposed new characters before generating a ready plan (default false). */
@@ -480,6 +485,8 @@ export interface SpeakRequest extends PlanRequest {
   save?: boolean;
   name?: string;
   cache?: CacheMode;
+  /** (038) Scheduling priority of the requests (default normal). */
+  priority?: SpeechPriority;
 }
 export interface SpeakResult { plan: SpeechPlan; applied?: ApplyResult; run?: DirectorRun }
 export interface RunSummary {
@@ -521,6 +528,8 @@ export interface CharacterLongSpeech extends LongSpeech {
 }
 export interface LongSpeechOptions {
   signal?: AbortSignal;
+  /** (038) Scheduling priority of the requests (default normal). */
+  priority?: SpeechPriority;
   onProgress?: (progress: { completed: number; total: number }) => void;
   /** Override the configured technical segmentation limit (characters). */
   maxCharacters?: number;
@@ -528,7 +537,8 @@ export interface LongSpeechOptions {
 export interface TextChunks {
   maxCharacters: number;
   implementation: string;
-  chunks: { start: number; end: number; text: string }[];
+  /** With a segmentation `mode` (038): the boundary after each chunk and its default pause. */
+  chunks: { start: number; end: number; text: string; after?: SegmentBoundary | "end"; pauseAfterMs?: number }[];
 }
 
 export type { ValidationIssue, SpeechAudio };

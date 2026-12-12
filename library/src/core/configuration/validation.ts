@@ -1,4 +1,5 @@
 // Reference, implementation, module and Director validation against the owning Library context.
+import type { SpeechRuntime } from "../speech/runtime.js";
 import { FrameworkError, copyJson, directorModuleSlots, moduleSlots } from "../../contracts/index.js";
 import type { AudioDecoderStrategy, ConfigurationDocument, Engine, Json, ModuleSlot, ReadinessIssue,
   ServiceDefinition, TechnicalSegmentationStrategy, ValidationIssue, VoiceIdentity, VoicePreset } from "../../contracts/index.js";
@@ -11,6 +12,8 @@ import { resolveVoice, specOf } from "./speech.js";
  */
 export type ConfigurationHost = Pick<Engine, "registration" | "openTransient" | "phase" | "modules" | "detectService"> & {
   runtime?: { audioDecoder(): AudioDecoderStrategy; splitter?: TechnicalSegmentationStrategy };
+  /** The context's speech runtime (038): scheduling, in-flight sharing and statistics. */
+  speech?: SpeechRuntime;
 };
 
 /**

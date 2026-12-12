@@ -9,7 +9,8 @@ import type { Character, CharacterAttributeValue, CharacterChanges, CharacterFil
   ValidationIssue, VoiceAssignment, VoiceAssignmentInput, WorkspaceInfo, WorkspaceMetadata, WorkspaceValidation,
   CacheMode, CacheStats, CharacterLongSpeech, DirectorRun, LongSpeechOptions, RunSummary,
   DirectorContext, ExecuteRequest, ImportConflict, ImportRequest, ImportResult, Json, PlanValidation, Script, ScriptSummary,
-  SpeechPlan } from "../../contracts/index.js";
+  SpeechPlan, SegmentationMode, SpeechBatchItem, SpeechIdentity, SpeechItemResult, SpeechLookup, SpeechOperation, SpeechOperationOptions,
+  SpeechStore, SpeechStream, SpeechStreamRequest, SpeechTarget, SuppliedSegment, ScriptStream, ScriptStreamOptions, SpeechSourceSnapshot } from "../../contracts/index.js";
 import { Issues, text } from "../configuration/document.js";
 import { ProjectConfiguration } from "../configuration/project.js";
 import { digestOf, filePath, readBounded, writeAtomic } from "../storage/file.js";
@@ -21,9 +22,14 @@ import { MemorySpeechCache, RunStore, SpeechCache, transientRuns } from "../dire
 import type { RunStorage, SpeechCacheStorage } from "../director/store.js";
 import { longSpeech } from "../director/synthesis.js";
 import { resolveModule } from "../director/modules.js";
-import { allIssues } from "../director/plan.js";
+import { allIssues, checkPlan, derive, segmentVoice, targetOf as planTarget } from "../director/plan.js";
+import { deepFreeze, optionKeys, plannedStream, resolveOptions, speechOperations } from "../speech/operation.js";
+import type { PlannedUnit } from "../speech/operation.js";
+import { exactRange, mapThrough, pauseAfter, speechUnits, spokenPieces } from "../speech/segments.js";
+import { StreamRun } from "../speech/script-run.js";
+import { publicStore } from "../speech/stores.js";
 import { checkScript, updateScript } from "../script/document.js";
-import { compileScript } from "../script/compile.js";
+import { compileScript, effectivePacing, joinPauses, segmentsIn } from "../script/compile.js";
 import { ContextStore, MemoryContext, ScriptStore, contextContent, contextText } from "../script/store.js";
 import type { ContextStorage } from "../script/store.js";
 
@@ -177,6 +183,8 @@ export class Workspace {
       this.#scripts = undefined;
       this.#context = new MemoryContext();
     }
+    this.cache = publicStore("workspace", this.#cache, (operation) => this.#assertOpen(operation.replace("speech.store", "workspace.cache")),
+      directory !== undefined ? join(directory, "cache", "speech") : undefined);
     this.director = new Director({
       get id() { return document.id; },
       context: async () => contextText(await this.#context.get()),
@@ -630,7 +638,7 @@ export class Workspace {
           path: issue.field, code: issue.code, message: issue.message })) });
       }
       const audio = await this.#config(operation).speech.generate({ ...target, text: request.text,
-        ...(request.signal !== undefined && { signal: request.signal }) });
+        ...(request.signal !== undefined && { signal: request.signal }), ...(request.priority !== undefined && { priority: request.priority }) });
       this.#assertOpen(operation);
       const result: CharacterSpeech = Object.freeze({ ...audio, characterId: character!.id, characterName: character!.name,
         assignment: copy(character!.voice!), text: request.text });
@@ -664,7 +672,43 @@ export class Workspace {
       const record = await this.generations.save(result);
       return Object.freeze({ ...result, record });
     },
+    /**
+     * (038) Incremental speech of a Character (`characterId`) or any target, through the context's scheduler, with this
+     * workspace's cache as the default store. See `configuration.speech.stream`.
+     */
+    stream: (request: (SpeechStreamRequest | (Omit<SpeechStreamRequest, "presetId" | "voiceId" | "voice"> & { characterId: string }))): SpeechStream =>
+      this.#speechOperations("workspace.speech.stream").stream(this.#bound(request) as SpeechStreamRequest, "workspace.speech.stream"),
+    /** (038) A batch whose items may name Characters (`characterId`); this workspace's cache is the default store. */
+    batch: (items: readonly SpeechBatchItem[], options: SpeechOperationOptions = {}): SpeechOperation<SpeechItemResult> =>
+      this.#speechOperations("workspace.speech.batch").batch(items, this.#bound(options) as Record<string, unknown>),
+    /** (038) Pre-generation into this workspace's cache (or another `store`); items may name Characters. */
+    pregenerate: (items: readonly SpeechBatchItem[], options: SpeechOperationOptions = {}): SpeechOperation<SpeechItemResult> =>
+      this.#speechOperations("workspace.speech.pregenerate").pregenerate(items, this.#bound(options) as Record<string, unknown>),
+    /** (038) The cache identity of a text for a Character or target. */
+    identity: (request: (SpeechTarget | { characterId: string }) & { text: string }): SpeechIdentity =>
+      this.#speechOperations("workspace.speech.identity").identity(request as SpeechTarget & { text: string }),
+    /** (038) Whether every unit of a text is in this workspace's cache (or `store`). */
+    lookup: (request: (SpeechTarget | { characterId: string }) & { text: string | readonly SuppliedSegment[]; store?: SpeechStore;
+      segmentation?: SegmentationMode; maxCharacters?: number; minCharacters?: number }): Promise<SpeechLookup> =>
+      this.#speechOperations("workspace.speech.lookup").lookup(request as never),
   });
+
+  /** Operations of the configuration with Characters, this workspace's cache and its lifetime. */
+  #speechOperations(operation: string) {
+    this.#assertOpen(operation);
+    return speechOperations(this.#config(operation), { defaultStore: () => this.#cache, assertOpen: (name) => this.#assertOpen(name),
+      resolveCharacter: (characterId) => {
+        const { target, issues } = this.#target(operation, characterId);
+        return target ? { target } : { error: new FrameworkError("VALIDATION", operation, issues[0]!.message, { issues: issues.map((issue) => ({
+          severity: "error" as const, path: issue.field, code: issue.code, message: issue.message })) }) };
+      } });
+  }
+  /** Options whose signal also ends with this workspace. */
+  #bound<T extends object>(options: T): T {
+    if (!isRecord(options)) return options;
+    const signal = (options as { signal?: unknown }).signal;
+    return { ...options, signal: signal instanceof AbortSignal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal };
+  }
 
   /** Saved Director runs (M6) under `runs/<id>/`: listed newest first; damaged runs are listed with their problem and kept. */
   readonly runs = Object.freeze({
@@ -728,15 +772,12 @@ export class Workspace {
     },
   });
 
-  /** The workspace's speech cache (M6) under `cache/speech/`: bounded, validated before reuse, never shared with other workspaces. */
-  readonly cache = Object.freeze({
-    stats: async (): Promise<CacheStats & { problems: string[] }> => { this.#assertOpen("workspace.cache.stats"); return this.#cache.stats(); },
-    prune: async (bounds: { maxBytes?: number; maxEntries?: number } = {}): Promise<{ removed: number }> => {
-      this.#assertOpen("workspace.cache.prune");
-      return this.#cache.prune(cacheBounds("workspace.cache.prune", bounds));
-    },
-    clear: async (): Promise<{ removed: number }> => { this.#assertOpen("workspace.cache.clear"); return this.#cache.clear(); },
-  });
+  /**
+   * The workspace's speech cache (M6) under `cache/speech/` (memory in a transient workspace): bounded, validated before
+   * reuse, never shared with other workspaces unless passed explicitly. Since 038 it is a speech store: `has`, `get`,
+   * `put`, `delete`, and usable as `store` of any configuration's stream, batch or pre-generation.
+   */
+  readonly cache: SpeechStore;
 
   #recordIndex(operation: string, id: string, document = this.#document): number {
     this.#assertOpen(operation);
@@ -922,6 +963,82 @@ export class Workspace {
       if (!isRecord(request)) throw new FrameworkError("VALIDATION", operation, "Expected execution options");
       const plan = this.#compile(operation, script);
       return this.director.execute({ ...request, plan, name: typeof request.name === "string" && request.name.trim() ? request.name : plan.script!.name });
+    },
+    /**
+     * (038) Incremental playback of a Script: compiled like `execute` (no LLM), each spoken part divided into units
+     * (sentences by default) and delivered as it completes, in Script order by default, with the pause after each unit
+     * (paragraph, speaker, sentence, technical or explicit override). Default store: this workspace's cache.
+     * (040) Every unit carries its exact Script source ranges (`source`) and the operation its source snapshot and plan
+     * (`manifest`); with `run` the stream also builds a Director run (`ScriptStream.run`) that can be replayed, saved
+     * and resumed without generating its audio again.
+     */
+    stream: (script: Script, request: ScriptStreamOptions = {}): ScriptStream => {
+      const operation = "workspace.scripts.stream";
+      if (!isRecord(request)) throw new FrameworkError("VALIDATION", operation, "Expected stream options");
+      const { range, run: runOption, ...rest } = request;
+      const extra = Object.keys(rest).find((key) => !optionKeys.includes(key));
+      if (extra) throw new FrameworkError("VALIDATION", operation, `"${extra}" is not an option of ${operation}`);
+      if (runOption !== undefined && typeof runOption !== "boolean" && (!isRecord(runOption) ||
+          Object.keys(runOption).some((key) => key !== "save" && key !== "name") ||
+          (runOption.save !== undefined && typeof runOption.save !== "boolean") || (runOption.name !== undefined && typeof runOption.name !== "string"))) {
+        throw new FrameworkError("VALIDATION", operation, "run must be true, false or { save?, name? }");
+      }
+      const save = isRecord(runOption) && runOption.save === true;
+      if (save && this.transient) {
+        throw new FrameworkError("VALIDATION", operation, "This is a transient workspace: runs stay in memory. Use run: true and import the run " +
+          "into a Workspace to save it");
+      }
+      const configuration = this.#config(operation);
+      const options = resolveOptions(operation, configuration, this.#bound(rest) as Record<string, unknown>, { priority: "normal",
+        fallbackStore: () => this.#cache });
+      const plan = this.#compile(operation, script);
+      const checked = derive(configuration, this.characters.list(), checkPlan(plan), "check");
+      const wanted = range !== undefined ? new Set(segmentsIn(plan, range, operation)) : undefined;
+      const spoken = checked.segments.filter((segment) => !segment.omitted && (!wanted || wanted.has(segment.id)));
+      const ids = new Set(spoken.map((segment) => segment.id));
+      const blocking = allIssues(checked).filter((issue) => issue.severity === "error" && (issue.segmentId ? ids.has(issue.segmentId)
+        : issue.character ? spoken.some((segment) => segment.character === issue.character) : true));
+      if (blocking.length) {
+        throw new FrameworkError("VALIDATION", operation, `The plan is not ready: ${blocking[0]!.message}`, { issues: blocking.map((issue) => ({
+          severity: issue.severity, path: issue.segmentId ? `segments/${issue.segmentId}` : "plan", code: issue.code, message: issue.message })) });
+      }
+      const pacing = effectivePacing({ ...plan.pacing, ...options.pacing }, resolveModule(configuration, "audioProcessing")!.parameters);
+      const joins = joinPauses(checked, spoken, pacing);
+      const people = new Map(checked.characters.map((item) => [item.ref, item]));
+      const text = plan.source.text;
+      const source: SpeechSourceSnapshot = Object.freeze({ kind: "script" as const, text, sha256: plan.source.sha256,
+        ...(plan.script && { script: Object.freeze({ ...plan.script }) }) });
+      // A run is assembled with the pacing the stream plays, which is the plan's unless the stream overrides it.
+      const builder = runOption ? new StreamRun(configuration, this.#runs, checkPlan(options.pacing ? { ...plan, pacing } : plan), checked, pacing,
+        { save, name: isRecord(runOption) && typeof runOption.name === "string" ? runOption.name : undefined }) : undefined;
+      const stream = plannedStream(configuration, operation, options, async (signal) => {
+        const units: PlannedUnit[] = [];
+        for (const [index, segment] of spoken.entries()) {
+          const voice = segmentVoice(checked, segment, people)!;
+          const target = planTarget(voice, segment.delivery);
+          const characterId = segment.character ? people.get(segment.character)?.characterId : undefined;
+          const pieces = await speechUnits(configuration, segment.text, { operation, mode: options.segmentation, maxCharacters: options.maxCharacters,
+            minCharacters: options.minCharacters, serviceId: segment.settings?.serviceId, signal });
+          // Units are ranges of the segment's speech text; the speech text is made of Script pieces (quotes and spaces left out).
+          const spokenIn = spokenPieces(text, segment.start, segment.end, segment.text);
+          if (!spokenIn) throw new FrameworkError("VALIDATION", operation, `Cannot map Script segment ${segment.id} to its source`);
+          for (const [at, piece] of pieces.entries()) {
+            const last = at === pieces.length - 1;
+            const exact = piece.start !== undefined ? exactRange(segment.text, piece.start, piece.end!, piece.text) : undefined;
+            const mapping = exact ? mapThrough(spokenIn, exact.start, exact.end) : undefined;
+            if (!mapping) throw new FrameworkError("VALIDATION", operation, `Cannot map speech unit in Script segment ${segment.id} to its source`);
+            units.push({ text: piece.text, ...(piece.start !== undefined && { start: piece.start, end: piece.end! }), sourceRange: deepFreeze(mapping),
+              target, segmentId: segment.id, ...(characterId && { characterId }),
+              pause: last ? joins[index] ?? { ms: 0, rule: "end" } : pauseAfter(piece.after, pacing) });
+          }
+          builder?.expect(segment.id, pieces.length);
+        }
+        await builder?.start();
+        return { units, source, plan: deepFreeze(structuredClone(checked)) };
+      }, builder ? { onSettled: (segment) => builder.settled(segment), finish: (outcome) => builder.finish(outcome) } : {}) as ScriptStream;
+      stream.run = () => builder ? builder.result : Promise.reject(new FrameworkError("VALIDATION", operation,
+        "This stream builds no run: pass run: true (in memory) or run: { save: true }"));
+      return stream;
     },
   });
 

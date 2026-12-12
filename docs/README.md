@@ -13,6 +13,7 @@ Start with the guide for what you want to do.
 ## Building with the SDK
 
 - [SDK guide](sdk.md): installation, concepts, a quick start and complete programs for every main workflow.
+- [Streaming, batches and pre-generation](speech-runtime.md): speak while generating, parallel requests within limits, priorities, batches, speech stores and pre-generation; what an operation will run, where each unit is in your text, and unit states.
 - [API reference](api.md): every public operation, its inputs, outputs, side effects and errors.
 - [Providers and capabilities](providers.md): service configuration per provider.
 - [Extending VoxSpindle](extending.md): custom providers, Director modules and strategies.

@@ -9,3 +9,6 @@ export { Workspace, inspectWorkspace } from "./workspace/index.js";
 export type { WorkspaceHost } from "./workspace/index.js";
 export { Director } from "./director/director.js";
 export { audioContext } from "./director/modules.js";
+export { SpeechRuntime } from "./speech/runtime.js";
+export { checkDefaults as checkSpeechDefaults } from "./speech/operation.js";
+export { directoryStore, memoryStore } from "./speech/stores.js";

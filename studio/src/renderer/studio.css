@@ -313,6 +313,21 @@ input[type="radio"] { width: auto; }
 .sentence.hovered { outline: 1px solid #6887ac55; background: #6887ac0a; }
 .sentence.active { outline: 2px solid #2f63b8; outline-offset: 0; background: #2f63b812; box-shadow: 0 0 0 3px #2f63b81c; }
 .sentence.active.hovered { outline-color: #2f63b8; }
+/* Prototype: paint only. No padding, border width, generated text, or inline boxes change the editor's advances. */
+.sentence.demo-queued { text-decoration: underline dotted #a8b2bf; text-underline-offset: 4px; }
+.sentence.demo-generating { text-decoration: underline solid #4384c4; text-underline-offset: 4px; background-image: radial-gradient(circle, #4384c4 0 3px, transparent 4px); background-size: 8px 8px; background-repeat: no-repeat; background-position: left top; }
+.sentence.demo-ready { text-decoration: underline solid #64a67c; text-underline-offset: 4px; }
+.sentence.demo-failed { text-decoration: underline wavy #bf5148; text-underline-offset: 4px; }
+.sentence.demo-cancelled { text-decoration: underline dashed #9b8b90; text-underline-offset: 4px; }
+.sentence.playback-playing { background-color: #f4d87a70; box-shadow: 0 0 0 2px #c7923b8c; }
+.sentence.playback-playing .annotation.assigned { background-image: linear-gradient(#f4d87a70, #f4d87a70); }
+.sentence.playback-paused { background-color: #f4d87a35; box-shadow: 0 0 0 1px #c7923b8c; }
+.sentence.playback-played { opacity: .82; }
+.sentence.active.playback-playing { outline-color: #2f63b8; }
+.demo-controls { display: flex; align-items: center; gap: 8px; padding: 5px 16px; border-top: 1px solid var(--line); font-size: 11px; flex-wrap: wrap; }
+.demo-controls button { font-size: 11px; padding: 3px 7px; }
+.demo-controls progress { width: 80px; height: 5px; }
+.demo-controls .check { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
 .wb-inspector { width: 290px; flex: none; overflow: auto; border-left: 1px solid var(--line); padding: 12px 16px; background: #fafbfd; }
 .inspector-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .wb-inspector p { font-size: 12px; line-height: 1.5; }

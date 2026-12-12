@@ -20,8 +20,16 @@ try {
     name: "independent-consumer", private: true, type: "module",
     dependencies: { [name]: `file:./voxspindle-library-${version}.tgz` },
   }));
-  const examples = ["headless.ts", "voice-identity.ts", "custom-provider.ts", "providers.ts", "workspace.ts", "director.ts", "scripts.ts"];
+  const examples = ["headless.ts", "voice-identity.ts", "custom-provider.ts", "providers.ts", "workspace.ts", "director.ts", "scripts.ts",
+    "reader.ts", "pregeneration.ts", "speech-runtime.ts", "speech-visibility.ts", "document-reader.ts"];
   for (const example of examples) cpSync(join(root, "examples", example), join(temp, example));
+  // Programs in the public documentation marked `<!-- compile: name.ts -->` compile against the package too.
+  for (const doc of ["docs/speech-runtime.md"]) {
+    for (const [, file, code] of readFileSync(join(root, doc), "utf8").matchAll(/<!-- compile: ([\w.-]+\.ts) -->\n```ts\n([\s\S]*?)```/g)) {
+      writeFileSync(join(temp, file), code);
+      examples.push(file);
+    }
+  }
   pnpm(["install", "--offline", "--ignore-scripts", "--store-dir", join(temp, "store")], temp);
   const installed = JSON.parse(readFileSync(join(temp, "node_modules", name, "package.json"), "utf8"));
   if (Object.keys(installed.dependencies ?? {}).length) throw new Error("Unexpected Library runtime dependency");
@@ -35,6 +43,15 @@ try {
   execFileSync(process.execPath, ["headless.ts"], { cwd: temp, stdio: "inherit" });
   execFileSync(process.execPath, ["custom-provider.ts"], { cwd: temp, stdio: "inherit" });
   const output = process.env.VOXSPINDLE_EXAMPLE_OUTPUT ? resolve(process.env.VOXSPINDLE_EXAMPLE_OUTPUT) : undefined;
+  // Speech runtime (038): incremental reader, pre-generation with reuse after reopening, runtime acceptance. Offline.
+  const { VOXSPINDLE_CONSUMER_TTS: _readerTts, ...readerOffline } = process.env;
+  execFileSync(process.execPath, ["reader.ts"], { cwd: temp, stdio: "inherit", env: readerOffline });
+  execFileSync(process.execPath, ["pregeneration.ts"], { cwd: temp, stdio: "inherit",
+    env: { ...process.env, ...(output && { VOXSPINDLE_EXAMPLE_OUTPUT: join(output, "pregeneration") }) } });
+  execFileSync(process.execPath, ["speech-runtime.ts"], { cwd: temp, stdio: "inherit" });
+  // Execution visibility: manifests, exact Script mapping, unit states, reuse without generating again; a document reader. Offline.
+  execFileSync(process.execPath, ["speech-visibility.ts"], { cwd: temp, stdio: "inherit" });
+  execFileSync(process.execPath, ["document-reader.ts"], { cwd: temp, stdio: "inherit" });
   // Workspace example: always offline (in-process TTS); live against the local servers when asked.
   const { VOXSPINDLE_CONSUMER_WORKSPACE: liveWorkspace, ...offlineEnv } = process.env;
   execFileSync(process.execPath, ["workspace.ts"], { cwd: temp, stdio: "inherit",
@@ -63,6 +80,8 @@ try {
   if (process.env.VOXSPINDLE_CONSUMER_TTS) {
     execFileSync(process.execPath, ["voice-identity.ts"], { cwd: temp, stdio: "inherit",
       env: { ...process.env, ...(output && { VOXSPINDLE_EXAMPLE_OUTPUT: output }) } });
+    execFileSync(process.execPath, ["reader.ts"], { cwd: temp, stdio: "inherit",
+      env: { ...process.env, ...(output && { VOXSPINDLE_EXAMPLE_OUTPUT: join(output, "reader") }) } });
   } else console.log("Live voice identity example not run: set VOXSPINDLE_CONSUMER_TTS (pnpm test:consumer:live)");
   // Cross-provider example against the local servers that are running (each one optional).
   if (process.env.VOXSPINDLE_CONSUMER_PROVIDERS) {

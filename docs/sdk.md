@@ -11,6 +11,7 @@ This guide explains the concepts and walks through complete, working programs. T
 - [Voices and presets](#voices-and-presets)
 - [Reference voices](#reference-voices)
 - [Long text and audio assembly](#long-text-and-audio-assembly)
+- [Streaming, batches and pre-generation](#streaming-batches-and-pre-generation)
 - [Manual multi-actor Scripts](#manual-multi-actor-scripts)
 - [Director-assisted composition](#director-assisted-composition)
 - [Persistent Workspaces, runs and recovery](#persistent-workspaces-runs-and-recovery)
@@ -83,7 +84,8 @@ Authoring objects (Configuration, Characters, Scripts, Context) are edited. Plan
 | Inspect, prepare or join audio (`vox.audio.*`) | Nothing (FFmpeg only for non-WAV input) |
 | Define services, voices and presets; generate single-voice speech (`configuration.speech.*`) | A Configuration and a reachable TTS service |
 | Characters, Casting, Script execution, Director | A Workspace with a Configuration: a transient one (`vox.workspaces.transient`, memory only) or a persisted folder |
-| Saved Scripts, saved runs, `context.json`, a persistent speech cache | A persisted Workspace (`vox.workspaces.create` / `open`) |
+| Saved Scripts, saved runs, `context.json`, a Workspace speech cache | A persisted Workspace (`vox.workspaces.create` / `open`) |
+| Speak while generating, batches, pre-generation, reusable speech (`speech.stream`, `batch`, `pregenerate`, `vox.speech.stores`) | A Configuration and a reachable TTS service; no Workspace |
 
 ## Quick start
 
@@ -282,6 +284,20 @@ try {
 ```
 
 Inside a Workspace, `workspace.speech.generateLong({ characterId, text })` does the same with a Character's Casting and the Workspace's speech cache.
+
+## Streaming, batches and pre-generation
+
+`generateLong` returns audio only when every chunk is done. When a listener is waiting, use `config.speech.stream` instead: it delivers each sentence as soon as it is ready, so playback can start after the first one.
+
+```ts
+for await (const segment of config.speech.stream({ presetId: "reader", text: chapter, concurrency: 2 })) {
+  if (segment.status === "completed") await play(segment.bytes!, segment.pause.ms);   // your audio player
+}
+```
+
+The same runtime generates many lines with different voices in one call (`config.speech.batch`), prepares speech ahead of time into a store you keep (`config.speech.pregenerate`, `vox.speech.stores.open`), shares a request when two parts of your application need the same sentence at once, and keeps every TTS request of the Library instance within the limits and priorities you set (`createVoxSpindle({ speech: { concurrency, resources } })`). Nothing changes for existing code until you use these options. [Streaming, batches and pre-generation](speech-runtime.md) explains all of it with complete programs.
+
+Every stream, batch and pre-generation can also show what it is doing, for readers, editors and monitors that want it: `await stream.manifest` lists every unit it will generate before any audio exists, each with the exact range of your text (or Script) it speaks; `stream.snapshot()` and `stream.watch(listener)` report each unit as waiting, queued, active, completed, failed or cancelled, independently of the order in which audio is delivered. `retain: true` keeps the results to replay or assemble again, and a Script stream with `run: true` becomes a Script run you can save without generating again. See [See what will run](speech-runtime.md#see-what-will-run) and the headless [document reader](../examples/document-reader.ts).
 
 ## Manual multi-actor Scripts
 
@@ -648,6 +664,7 @@ Readiness checks (`speech.check`, `scripts.check`, `director.readiness`, `direct
 ## Next
 
 - [API reference](api.md)
+- [Streaming, batches and pre-generation](speech-runtime.md)
 - [Providers and capabilities](providers.md)
 - [Extending VoxSpindle](extending.md): custom providers, modules and strategies
 - [Files and portability](files-and-portability.md)

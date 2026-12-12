@@ -7,7 +7,7 @@ import { FrameworkError, codePoints, coverageProblem, hasSpeech, isRecord, langu
 import type { AnalyzedCharacter, ApplyOptions, ApplyResult, AudioPart, Character, CharacterAttributeValue, CharacterChanges,
   DirectorProgress, DirectorRun, DirectorStage, ExecuteRequest, ModuleRunners, ModuleSlot, PlanCharacter, PlanIssue, PlanModule,
   PlanRequest, PlanRevision, PlanSegment, PlanValidation, PlanVoice, ProposedSegment, RegenerateRequest, RunSegment, SpeakRequest,
-  SegmentDirection, SpeakResult, SpeechPlan, ValidationIssue, VoiceAssignmentInput, VoiceCandidate } from "../../contracts/index.js";
+  ScriptPacing, SegmentDirection, SpeakResult, SpeechPlan, ValidationIssue, VoiceAssignmentInput, VoiceCandidate } from "../../contracts/index.js";
 import { attributeValue } from "../workspace/document.js";
 import type { ProjectConfiguration } from "../configuration/project.js";
 import { parseDelivery } from "../configuration/project.js";
@@ -18,6 +18,7 @@ import { effectivePacing, joinPauses, segmentsIn } from "../script/compile.js";
 import type { RunStorage, SpeechCacheStorage } from "./store.js";
 import { assemble, chunkLimit, joinChunks, synthesize } from "./synthesis.js";
 import { candidatesOf, languageFacts, languageFit, sha256, voiceOf } from "./voices.js";
+import { priorityRank } from "../speech/runtime.js";
 
 /** What the Director needs from its workspace (public operations plus its own storage). */
 /** What the checks and progress need from a resolved module. */
@@ -43,6 +44,58 @@ const maxText = 200_000;
 const narratorNames = ["narrator", "narration", "旁白", "叙述者", "旁白者"];
 const now = () => new Date().toISOString();
 const runId = () => `${new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-")}-${randomUUID().slice(0, 8)}`;
+
+/** A new, unsaved run of a plan: every spoken segment pending (shared by `execute` and Script streams, 040). */
+export function newRun(configuration: ProjectConfiguration, plan: SpeechPlan, name?: unknown): DirectorRun {
+  const technical = resolveModule(configuration, "technicalSegmentation")!;
+  const audio = resolveModule(configuration, "audioProcessing")!;
+  const at = now();
+  return { format: "voxspindle.director-run", version: 1, id: runId(), name: typeof name === "string" && name.trim()
+    ? name.trim().slice(0, 200) : plan.source.text.replace(/\s+/g, " ").trim().slice(0, 48), createdAt: at, updatedAt: at,
+  status: "pending", saved: false, plan, segments: plan.segments.filter((segment) => !segment.omitted)
+    .map((segment) => ({ id: segment.id, status: "pending", chunks: [], attempts: 0 })),
+  modules: { technicalSegmentation: { implementation: technical.info.implementation, version: technical.info.version,
+    maxCharacters: typeof technical.parameters.maxCharacters === "number" ? technical.parameters.maxCharacters : 240 },
+  audioProcessing: { implementation: audio.info.implementation, version: audio.info.version } }, diagnostics: [] };
+}
+
+/**
+ * Finish a run after its segments were generated: the assembled output when every segment completed (one pause per
+ * join, by precedence: AUD-007), then the run status. Shared by `execute` and Script streams (040).
+ */
+export async function completeRun(configuration: ProjectConfiguration, run: DirectorRun, checked: SpeechPlan, pacing: Required<ScriptPacing>,
+  options: { storage: RunStorage; save: boolean; signal?: AbortSignal | undefined; module?: ResolvedModule<"audioProcessing">;
+    emit?: (progress: DirectorProgress) => void }): Promise<void> {
+  const { signal, emit } = options;
+  const audioModule = options.module ?? resolveModule(configuration, "audioProcessing")!;
+  delete run.output;
+  const done = run.segments.every((segment) => segment.status === "completed");
+  if (done && !signal?.aborted) {
+    emit?.({ stage: "audioProcessing", completed: 0, total: 1 });
+    const spoken = run.segments.map((segment) => checked.segments.find((item) => item.id === segment.id)!);
+    const pauses = joinPauses(checked, spoken, pacing);
+    const parts: AudioPart[] = [];
+    for (const [index, segment] of run.segments.entries()) {
+      const bytes = segment.audio!.bytes ?? await options.storage.audio(run, segment.audio!.path!);
+      parts.push({ bytes, pauseAfterMs: pauses[index]?.ms ?? 0 });
+    }
+    try {
+      const assembled = await assemble(configuration, parts, signal, audioModule);
+      const output: NonNullable<DirectorRun["output"]> = { format: assembled.format, mimeType: assembled.mimeType, size: assembled.bytes.length, durationSeconds: assembled.durationSeconds,
+        sampleRate: assembled.sampleRate, channels: assembled.channels, bytes: assembled.bytes,
+        parts: assembled.parts.map((part, index) => ({ segmentId: run.segments[index]!.id, startSeconds: part.startSeconds,
+          durationSeconds: part.durationSeconds, ...(pauses[index] && { pause: pauses[index] }) })) };
+      if (options.save) output.path = await options.storage.writeAudio(run.id, "output", assembled.bytes, assembled.format);
+      run.output = output;
+      emit?.({ stage: "audioProcessing", completed: 1, total: 1 });
+    } catch (cause) {
+      run.diagnostics.push(`Assembly failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+  const statuses = run.segments.map((segment) => segment.status);
+  run.status = run.output ? "completed" : statuses.includes("cancelled") || signal?.aborted ? "cancelled"
+    : statuses.includes("completed") ? "partial" : "failed";
+}
 const lower = (value: string) => value.trim().toLowerCase();
 const slugOf = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 
@@ -704,6 +757,9 @@ export class Director {
     if (request.concurrency !== undefined && (!Number.isInteger(request.concurrency) || request.concurrency < 1 || request.concurrency > 4)) {
       throw new FrameworkError("VALIDATION", operation, "concurrency must be a whole number from 1 to 4");
     }
+    if (request.priority !== undefined && !Object.hasOwn(priorityRank, request.priority)) {
+      throw new FrameworkError("VALIDATION", operation, "priority must be realtime, normal or background");
+    }
     const configuration = this.#configuration(operation, false);
     const signal = request.signal;
     const emit = emitter(request);
@@ -721,17 +777,7 @@ export class Director {
       }
       if (request.plan) throw new FrameworkError("VALIDATION", operation, "Pass { plan } or { run }");
     } else {
-      const plan = this.#own(checkPlan(request.plan));
-      const technical = resolveModule(configuration, "technicalSegmentation")!;
-      const audio = resolveModule(configuration, "audioProcessing")!;
-      const at = now();
-      run = { format: "voxspindle.director-run", version: 1, id: runId(), name: typeof request.name === "string" && request.name.trim()
-        ? request.name.trim().slice(0, 200) : plan.source.text.replace(/\s+/g, " ").trim().slice(0, 48), createdAt: at, updatedAt: at,
-      status: "pending", saved: false, plan, segments: plan.segments.filter((segment) => !segment.omitted)
-        .map((segment) => ({ id: segment.id, status: "pending", chunks: [], attempts: 0 })),
-      modules: { technicalSegmentation: { implementation: technical.info.implementation, version: technical.info.version,
-        maxCharacters: typeof technical.parameters.maxCharacters === "number" ? technical.parameters.maxCharacters : 240 },
-      audioProcessing: { implementation: audio.info.implementation, version: audio.info.version } }, diagnostics: [] };
+      run = newRun(configuration, this.#own(checkPlan(request.plan)), request.name);
     }
     if (request.range !== undefined) {
       if (request.segments !== undefined) throw new FrameworkError("VALIDATION", operation, "Pass segments or range, not both");
@@ -796,15 +842,17 @@ export class Director {
         try {
           const synthesis = await synthesize(configuration, targetOf(voice, segment.delivery), segment.text, {
             limit: chunkLimit(configuration, technical, segment.settings?.serviceId), module: technical, cache: this.#host.cache, mode,
+            ...(request.priority && { priority: request.priority }),
             ...(signal && { signal }), ...(segment.settings && { expected: segment.settings.fingerprint }),
             onChunk: (done, of) => emit({ stage: "speech", segmentId: id, completed, total, failed, message: `chunk ${done}/${of}` }) });
           const joined = await joinChunks(configuration, synthesis, signal, audioModule, pacing.technicalMs);
           const { reference: _reference, ...settings } = synthesis.settings;
           state.settings = { ...settings, ...(synthesis.settings.reference && { reference: { ...synthesis.settings.reference } }) };
           state.chunks = synthesis.chunks;
-          state.audio = { format: joined.format, mimeType: joined.mimeType, size: joined.bytes.length, durationSeconds: joined.durationSeconds,
+          const audio: NonNullable<RunSegment["audio"]> = { format: joined.format, mimeType: joined.mimeType, size: joined.bytes.length, durationSeconds: joined.durationSeconds,
             sampleRate: joined.sampleRate, channels: joined.channels, bytes: joined.bytes };
-          if (save) state.audio.path = await this.#host.runs.writeAudio(run.id, id, joined.bytes, joined.format);
+          if (save) audio.path = await this.#host.runs.writeAudio(run.id, id, joined.bytes, joined.format);
+          state.audio = audio;
           state.status = "completed";
           state.completedAt = now();
           completed++;
@@ -815,7 +863,8 @@ export class Director {
           else {
             state.status = "failed";
             failed++;
-            const stage: DirectorStage = error.operation.startsWith("director.technical") ? "technicalSegmentation"
+            const stage: DirectorStage = error.operation.startsWith("workspace.runs.") ? "persistence"
+              : error.operation.startsWith("director.technical") ? "technicalSegmentation"
               : error.operation.startsWith("director.audio") ? "audioProcessing" : "speech";
             state.error = { code: error.code, message: error.message, stage };
           }
@@ -829,33 +878,7 @@ export class Director {
       const state = run.segments.find((item) => item.id === id)!;
       if (state.status === "pending") state.status = "cancelled";
     }
-    delete run.output;
-    const done = run.segments.every((segment) => segment.status === "completed");
-    if (done && !signal?.aborted) {
-      emit({ stage: "audioProcessing", completed: 0, total: 1 });
-      // One pause per join between separately synthesized segments, by precedence (AUD-007).
-      const spoken = run.segments.map((segment) => checked.segments.find((item) => item.id === segment.id)!);
-      const pauses = joinPauses(checked, spoken, pacing);
-      const parts: AudioPart[] = [];
-      for (const [index, segment] of run.segments.entries()) {
-        const bytes = segment.audio!.bytes ?? await this.#host.runs.audio(run, segment.audio!.path!);
-        parts.push({ bytes, pauseAfterMs: pauses[index]?.ms ?? 0 });
-      }
-      try {
-        const assembled = await assemble(configuration, parts, signal, audioModule);
-        run.output = { format: assembled.format, mimeType: assembled.mimeType, size: assembled.bytes.length, durationSeconds: assembled.durationSeconds,
-          sampleRate: assembled.sampleRate, channels: assembled.channels, bytes: assembled.bytes,
-          parts: assembled.parts.map((part, index) => ({ segmentId: run.segments[index]!.id, startSeconds: part.startSeconds,
-            durationSeconds: part.durationSeconds, ...(pauses[index] && { pause: pauses[index] }) })) };
-        if (save) run.output.path = await this.#host.runs.writeAudio(run.id, "output", assembled.bytes, assembled.format);
-        emit({ stage: "audioProcessing", completed: 1, total: 1 });
-      } catch (cause) {
-        run.diagnostics.push(`Assembly failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-      }
-    }
-    const statuses = run.segments.map((segment) => segment.status);
-    run.status = run.output ? "completed" : statuses.includes("cancelled") || signal?.aborted ? "cancelled"
-      : statuses.includes("completed") ? "partial" : "failed";
+    await completeRun(configuration, run, checked, pacing, { storage: this.#host.runs, save, signal, module: audioModule, emit });
     await persist();
     return run;
   }
@@ -890,8 +913,11 @@ export class Director {
     }
     const wanted = request as RegenerateRequest;
     const segments = wanted.range !== undefined ? segmentsIn(next.plan, wanted.range, operation) : wanted.segments!;
+    if (wanted.priority !== undefined && !Object.hasOwn(priorityRank, wanted.priority)) {
+      throw new FrameworkError("VALIDATION", operation, "priority must be realtime, normal or background");
+    }
     return this.#execute(this.#configuration(operation, false), next, { segments, cache: wanted.cache ?? "refresh",
-      regenerate: true }, emitter(wanted), this.#signal(wanted.signal), operation);
+      ...(wanted.priority && { priority: wanted.priority }), regenerate: true }, emitter(wanted), this.#signal(wanted.signal), operation);
   }
 
   /**
@@ -907,7 +933,8 @@ export class Director {
     }
     if (!plan.ready) return { plan, ...(applied && { applied }) };
     const run = await this.execute({ plan, ...(request.save !== undefined && { save: request.save }), ...(request.name && { name: request.name }),
-      ...(request.cache && { cache: request.cache }), ...(request.signal && { signal: request.signal }), ...(request.onProgress && { onProgress: request.onProgress }) });
+      ...(request.cache && { cache: request.cache }), ...(request.signal && { signal: request.signal }), ...(request.onProgress && { onProgress: request.onProgress }),
+      ...(request.priority && { priority: request.priority }) });
     return { plan, ...(applied && { applied }), run };
   }
 

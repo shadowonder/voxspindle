@@ -1,9 +1,10 @@
 import { FrameworkError, isRecord } from "../contracts/index.js";
 import type { ArrangeOptions, ArrangeResult, AssembledAudio, AudioDecoderStrategy, AudioPart, ConfigurationFileInfo, ConfigurationMetadata, Engine, EngineOptions, OpenConfigurationOptions,
   Script, ScriptAssignment, ScriptChanges, ScriptInput, ScriptResult, SpeechPlan, StrategyFamilies, TextRange, TransientWorkspaceOptions,
-  WorkspaceCreateOptions, WorkspaceInfo, WorkspaceOpenOptions } from "../contracts/index.js";
+  WorkspaceCreateOptions, WorkspaceInfo, WorkspaceOpenOptions, SpeechRuntimeOptions, SpeechRuntimeStats, SpeechStore } from "../contracts/index.js";
 import { arrangeScript, assignRange, checkScript, clearRange, createScript, editSource, omitRange, restoreRange, sentenceRanges, setPause,
   updateScript } from "../core/script/document.js";
+import { SpeechRuntime, checkSpeechDefaults, directoryStore, memoryStore } from "../core/index.js";
 import { Workspace, audioContext, createAudioDecoder, createAudioOperations, createConfiguration, initializeEngine, inspectConfiguration,
   inspectWorkspace, loadConfiguration, migrateConfiguration, openConfiguration, saveAudio } from "../core/index.js";
 import type { AudioDecoderOptions, ProjectConfiguration } from "../core/index.js";
@@ -20,7 +21,16 @@ export type VoxSpindleOptions = Omit<EngineOptions, "registrations"> & {
   behaviors?: Partial<StrategyFamilies>;
   /** Options of the default audio decoder (ignored when `behaviors.audioDecoder` is given). */
   audio?: AudioDecoderOptions;
+  /**
+   * (038) Hard limits on simultaneous TTS requests in this context: overall and per execution resource. Default: no
+   * limits (every request runs at once, as before). (040) `defaults` sets option defaults for every stream, batch and
+   * pre-generation. Change both later with `vox.speech.configure`.
+   */
+  speech?: SpeechRuntimeOptions;
 };
+
+/** A speech store created by the context; closed with it. */
+export type OwnedSpeechStore = SpeechStore & { close(): Promise<void> };
 
 /** The default audio decoder: native WAV, plus an FFmpeg executable when one is found (or given). */
 export function createDefaultAudioDecoder(options: AudioDecoderOptions = {}): AudioDecoderStrategy {
@@ -110,6 +120,28 @@ export interface VoxSpindle {
      */
     concatenate(parts: AudioPart[], options?: { silenceMs?: number; signal?: AbortSignal }): Promise<AssembledAudio>;
   };
+  /**
+   * (038) The context's speech runtime: one scheduler for every TTS request of this context (direct, character, long,
+   * Director, Script, stream, batch and pre-generation), shared requests in flight, statistics and speech stores.
+   */
+  readonly speech: {
+    /** What the runtime is doing now and has done: running and waiting requests, resources, cache hits, shared requests. */
+    stats(): SpeechRuntimeStats;
+    /**
+     * Replace the limits and operation defaults (`createVoxSpindle({ speech })`). Running requests continue; operations
+     * already started keep the options they started with.
+     */
+    configure(options: SpeechRuntimeOptions): void;
+    readonly stores: {
+      /** A bounded store in memory (default 64 MiB, 1000 entries), released on close. */
+      memory(bounds?: { maxBytes?: number; maxEntries?: number }): OwnedSpeechStore;
+      /**
+       * A bounded store in a folder you choose (created if its parent exists; default 512 MiB, 4000 entries). It keeps
+       * the same files as a Workspace's `cache/speech/` folder and survives closing and reopening.
+       */
+      open(directory: string, bounds?: { maxBytes?: number; maxEntries?: number }): Promise<OwnedSpeechStore>;
+    };
+  };
   readonly close: Engine["close"];
 }
 
@@ -121,13 +153,15 @@ export async function createVoxSpindle(options: VoxSpindleOptions = {}): Promise
         (options.audio.ffmpeg !== undefined && options.audio.ffmpeg !== false && typeof options.audio.ffmpeg !== "string")))) {
     throw new FrameworkError("VALIDATION", "library.create", "Invalid Library options");
   }
-  const retired = Object.keys(options).find((key) => !["implementations", "behaviors", "audio", "secretResolver", "resources"].includes(key));
+  const retired = Object.keys(options).find((key) => !["implementations", "behaviors", "audio", "secretResolver", "resources", "speech"].includes(key));
   if (retired) {
     throw new FrameworkError("VALIDATION", "library.create", `"${retired}" is not a Library option` +
       (retired === "instances" || retired === "workspaceRoot" ? " (retired in M7: define services in a configuration, and give " +
         "workspace folders to workspaces.create or open)" : ""));
   }
-  const { implementations, behaviors = {}, audio: audioOptions, ...configuration } = options;
+  const { implementations, behaviors = {}, audio: audioOptions, speech: speechOptions, ...configuration } = options;
+  // Validated before anything is started: invalid limits fail the context's creation.
+  const speech = new SpeechRuntime(speechOptions, checkSpeechDefaults);
   const { technicalSegmentation, audioDecoder } = behaviors;
   if ((technicalSegmentation !== undefined && typeof technicalSegmentation?.split !== "function") ||
       (audioDecoder !== undefined && (typeof audioDecoder?.decode !== "function" || typeof audioDecoder?.inspect !== "function" ||
@@ -151,11 +185,13 @@ export async function createVoxSpindle(options: VoxSpindleOptions = {}): Promise
     openTransient: context.openTransient.bind(context) as typeof context.openTransient,
     detectService: context.detectService.bind(context) as typeof context.detectService,
     modules: context.modules,
+    speech,
     runtime: Object.freeze({ audioDecoder: () => selected.audioDecoder,
       ...(selected.technicalSegmentation && { splitter: selected.technicalSegmentation }) }),
   });
   const concatenation = builtInModules.find((item) => item.implementationId === "wav-concatenation")!;
   const workspaces = new Set<Workspace>();
+  const stores = new Set<() => Promise<void>>();
   let closing: ReturnType<Engine["close"]> | undefined;
   const workspaceHost = { ready: () => context.phase === "ready" };
   const track = (workspace: Workspace) => {
@@ -230,8 +266,24 @@ export async function createVoxSpindle(options: VoxSpindleOptions = {}): Promise
         return run({ parts }, audioContext(selected.audioDecoder, options.silenceMs !== undefined ? { silenceMs: options.silenceMs } : {},
           options.signal));
       } }),
+    speech: Object.freeze({
+      stats: () => speech.stats(),
+      configure: (limits: SpeechRuntimeOptions) => { ready("speech.configure"); speech.configure(limits); },
+      stores: Object.freeze({
+        memory: (bounds?: { maxBytes?: number; maxEntries?: number }): OwnedSpeechStore => {
+          ready("speech.stores.memory");
+          return memoryStore(bounds, () => context.phase === "ready", (close) => { stores.add(close); return () => stores.delete(close); });
+        },
+        open: async (directory: string, bounds?: { maxBytes?: number; maxEntries?: number }): Promise<OwnedSpeechStore> => {
+          ready("speech.stores.open");
+          return directoryStore(directory, bounds, () => context.phase === "ready", (close) => { stores.add(close); return () => stores.delete(close); });
+        },
+      }),
+    }),
     // Closing starts at once (later calls are refused) and every call shares one result; open workspaces close too.
     close: () => closing ??= (() => {
+      speech.close();
+      for (const close of [...stores]) void close();
       const pending = [...workspaces].map((workspace) => workspace.close().catch(() => {}));
       const result = context.close();
       return Promise.all(pending).then(() => result);

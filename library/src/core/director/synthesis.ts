@@ -1,14 +1,18 @@
 // Technical segmentation, chunked synthesis and assembly (M6). Independent of Director: long single-voice speech uses
 // the same path. One logical voice target per call; chunks never re-run analysis or voice selection.
 import { FrameworkError, codePoints, coverageProblem, hasSpeech, isRecord } from "../../contracts/index.js";
-import type { AssembledAudio, AudioPart, CacheMode, EffectiveSpeechSettings, Json, RunChunk, SpeechAudio, SpeechTarget,
+import type { AssembledAudio, AudioPart, CacheMode, EffectiveSpeechSettings, Json, RunChunk, SpeechPriority, SpeechTarget,
   TextChunks } from "../../contracts/index.js";
 import { wavInfo, wavLayout } from "../audio/wav.js";
 import type { ProjectConfiguration } from "../configuration/project.js";
 import { resolveModule, runModule } from "./modules.js";
 import type { ResolvedModule } from "./modules.js";
 import type { SpeechCacheStorage } from "./store.js";
-import { cacheKey, settingsFingerprint } from "./voices.js";
+import { settingsFingerprint } from "./voices.js";
+import { priorityRank } from "../speech/runtime.js";
+import { speakUnit } from "../speech/unit.js";
+import { pauseAfter, segmentationOptions, speechUnits } from "../speech/segments.js";
+import { effectivePacing } from "../script/compile.js";
 
 export const defaultChunkCharacters = 240;
 const param = (parameters: { [key: string]: Json }, key: string, fallback: number) =>
@@ -61,19 +65,14 @@ export interface SynthesisOptions {
   /** Refuse when the target no longer resolves to these settings (a stale plan). */
   expected?: string;
   onChunk?: (done: number, total: number) => void;
+  /** (038) Scheduling priority of the requests (default normal). */
+  priority?: SpeechPriority;
 }
 
-const facts = (audio: { bytes: Uint8Array; format: string; audio?: SpeechAudio["audio"] }) => {
-  const layout = audio.format === "wav" ? wavLayout(audio.bytes) : undefined;
-  const info = layout?.supported ? wavInfo(audio.bytes, layout) : undefined;
-  const durationSeconds = audio.audio?.durationSeconds ?? info?.durationSeconds;
-  const sampleRate = audio.audio?.sampleRate ?? info?.sampleRate;
-  const channels = audio.audio?.channels ?? info?.channels;
-  return { ...(durationSeconds !== undefined && { durationSeconds }), ...(sampleRate !== undefined && { sampleRate }),
-    ...(channels !== undefined && { channels }) };
-};
-
-/** Speak `text` with one target, chunk by chunk, in order, reusing valid cached chunks when allowed. */
+/**
+ * Speak `text` with one target, chunk by chunk, in order. Each chunk goes through the shared unit pipeline (038): stored
+ * audio when allowed, an equivalent request already running, else one scheduled service request.
+ */
 export async function synthesize(configuration: ProjectConfiguration, target: SpeechTarget, text: string, options: SynthesisOptions): Promise<Synthesis> {
   const operation = "director.speech";
   const settings = configuration.speech.resolve(target);
@@ -83,28 +82,22 @@ export async function synthesize(configuration: ProjectConfiguration, target: Sp
   }
   const { chunks } = await technicalChunks(configuration, text, options.limit, options.module, options.signal);
   const mode = options.mode ?? "use";
+  const rank = priorityRank[options.priority ?? "normal"];
   const parts: ChunkAudio[] = [];
   const records: RunChunk[] = [];
   for (const [index, chunk] of chunks.entries()) {
     if (options.signal?.aborted) throw new FrameworkError("CANCELLED", operation, "Cancelled");
-    const key = cacheKey(fingerprint, chunk.text);
     const started = performance.now();
-    const hit = options.cache && mode === "use" ? await options.cache.get(key) : undefined;
-    let part: ChunkAudio;
-    if (hit) part = { bytes: hit.bytes, format: hit.format, mimeType: hit.mimeType, ...facts({ bytes: hit.bytes, format: hit.format }) };
-    else {
-      const audio = await configuration.speech.generate({ ...target, text: chunk.text, ...(options.signal && { signal: options.signal }) } as never);
-      if (settingsFingerprint(configuration, audio.settings) !== fingerprint) {
-        throw new FrameworkError("VALIDATION", operation, "The voice settings changed while generating; revise the plan and generate again");
-      }
-      part = { bytes: audio.bytes, format: audio.format, mimeType: audio.mimeType, ...facts(audio) };
-      if (options.cache && mode !== "bypass") {
-        await options.cache.put(key, { ...part, settings: audio.settings });
-      }
-    }
+    const unit = await speakUnit(configuration, target, chunk.text, { operation, mode, rank: () => rank, expected: fingerprint,
+      ...(options.cache && { store: options.cache }), ...(options.signal && { signal: options.signal }) });
+    // A failed cache write fails the chunk here, as before the shared pipeline.
+    if (unit.storeError) throw unit.storeError;
+    const part: ChunkAudio = { bytes: unit.bytes, format: unit.format, mimeType: unit.mimeType,
+      ...(unit.durationSeconds !== undefined && { durationSeconds: unit.durationSeconds }),
+      ...(unit.sampleRate !== undefined && { sampleRate: unit.sampleRate }), ...(unit.channels !== undefined && { channels: unit.channels }) };
     parts.push(part);
-    records.push({ text: chunk.text, start: chunk.start, end: chunk.end, cached: !!hit, key, elapsedMs: Math.round(performance.now() - started),
-      ...(part.durationSeconds !== undefined && { durationSeconds: part.durationSeconds }) });
+    records.push({ text: chunk.text, start: chunk.start, end: chunk.end, cached: unit.source === "cache", key: unit.key,
+      elapsedMs: Math.round(performance.now() - started), ...(part.durationSeconds !== undefined && { durationSeconds: part.durationSeconds }) });
     options.onChunk?.(index + 1, chunks.length);
   }
   return { parts, chunks: records, settings, fingerprint };
@@ -140,19 +133,28 @@ export async function joinChunks(configuration: ProjectConfiguration, synthesis:
   return assemble(configuration, synthesis.parts.map((part) => ({ bytes: part.bytes, pauseAfterMs: pause })), signal, module);
 }
 
-/** Technical segmentation of a text for a service (or the module's limit alone). Independent of Director. */
+/**
+ * Technical segmentation of a text for a service (or the module's limit alone). Independent of Director. With `mode`
+ * (038) it returns the units streams and batches would generate, each with the boundary that follows it.
+ */
 export async function segmentText(configuration: ProjectConfiguration, request: unknown): Promise<TextChunks> {
   const operation = "speech.segment";
   if (!isRecord(request) || typeof request.text !== "string" || !hasSpeech(request.text)) {
-    throw new FrameworkError("VALIDATION", operation, "Expected { text, maxCharacters?, serviceId? }");
+    throw new FrameworkError("VALIDATION", operation, "Expected { text, mode?, maxCharacters?, minCharacters?, serviceId? }");
   }
   if (request.maxCharacters !== undefined && (typeof request.maxCharacters !== "number" || !(request.maxCharacters >= 1))) {
     throw new FrameworkError("VALIDATION", operation, "maxCharacters must be a positive number");
   }
   const module = resolveModule(configuration, "technicalSegmentation")!;
-  const limit = chunkLimit(configuration, module, typeof request.serviceId === "string" ? request.serviceId : undefined,
-    request.maxCharacters as number | undefined);
-  return technicalChunks(configuration, request.text, limit, module, request.signal instanceof AbortSignal ? request.signal : undefined);
+  const serviceId = typeof request.serviceId === "string" ? request.serviceId : undefined;
+  const limit = chunkLimit(configuration, module, serviceId, request.maxCharacters as number | undefined);
+  const signal = request.signal instanceof AbortSignal ? request.signal : undefined;
+  if (request.mode === undefined) return technicalChunks(configuration, request.text, limit, module, signal);
+  const { mode, minCharacters } = segmentationOptions(operation, { segmentation: request.mode, minCharacters: request.minCharacters });
+  const units = await speechUnits(configuration, request.text, { operation, mode: mode!, maxCharacters: limit, minCharacters, serviceId, signal });
+  const pacing = effectivePacing(undefined, resolveModule(configuration, "audioProcessing")!.parameters);
+  return { maxCharacters: limit, implementation: module.info.implementation,
+    chunks: units.map((unit) => ({ start: unit.start!, end: unit.end!, text: unit.text, after: unit.after, pauseAfterMs: pauseAfter(unit.after, pacing).ms })) };
 }
 
 /** Long single-voice speech (no Director, no LLM): technical segmentation, one request per chunk, in order, then assembly. */
@@ -163,12 +165,16 @@ export async function longSpeech(configuration: ProjectConfiguration, request: u
     throw new FrameworkError("VALIDATION", operation, "Expected { presetId | voiceId | voice, text }");
   }
   if (request.text.length > 200_000) throw new FrameworkError("VALIDATION", operation, "Text is longer than 200000 characters");
-  const { text, signal, onProgress, maxCharacters, cache: _cache, ...target } = request as Record<string, unknown>;
+  const { text, signal, onProgress, maxCharacters, cache: _cache, priority, ...target } = request as Record<string, unknown>;
+  if (priority !== undefined && !Object.hasOwn(priorityRank, priority as string)) {
+    throw new FrameworkError("VALIDATION", operation, "priority must be realtime, normal or background");
+  }
   const started = performance.now();
   const module = resolveModule(configuration, "technicalSegmentation")!;
   const settings = configuration.speech.resolve(target as SpeechTarget);
   const limit = chunkLimit(configuration, module, settings.serviceId, typeof maxCharacters === "number" ? maxCharacters : undefined);
   const synthesis = await synthesize(configuration, target as SpeechTarget, text as string, { limit, module, ...(cache && { cache }), mode,
+    ...(priority !== undefined && { priority: priority as SpeechPriority }),
     ...(signal instanceof AbortSignal && { signal }),
     ...(typeof onProgress === "function" && { onChunk: (completed: number, total: number) => {
       try { (onProgress as (progress: { completed: number; total: number }) => void)({ completed, total }); } catch { /* ignored */ }

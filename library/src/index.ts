@@ -1,5 +1,6 @@
 export { createDefaultAudioDecoder, createVoxSpindle } from "./sdk/index.js";
-export type { AudioDecoderOptions, AudioInput, Director, ProjectConfiguration, TransformOptions, VoxSpindle, VoxSpindleOptions, Workspace } from "./sdk/index.js";
+export type { AudioDecoderOptions, AudioInput, Director, OwnedSpeechStore, ProjectConfiguration, TransformOptions, VoxSpindle, VoxSpindleOptions,
+  Workspace } from "./sdk/index.js";
 
 export { FrameworkError, directorModuleSlots, independentModuleSlots, moduleSlots } from "./contracts/index.js";
 export type {
@@ -39,5 +40,13 @@ export type {
   ArrangeOptions, ArrangeResult, DirectorContext, ImportCharacterDecision, ImportConflict, ImportRequest, ImportResult, PauseRule, Script,
   ScriptAssignment, ScriptChange, ScriptChanges, ScriptInput, ScriptOmission, ScriptPacing, ScriptPause, ScriptRange, ScriptResult,
   ScriptSummary, ScriptTarget, TextRange, TransientWorkspaceOptions,
+  // 038 speech runtime: scheduling, streams, batches, pre-generation, stores
+  CachedSpeech, SegmentBoundary, SegmentationMode, SpeechBatchItem, SpeechFailure, SpeechIdentity, SpeechItemResult, SpeechLookup,
+  SpeechOperation, SpeechOperationOptions, SpeechOperationProgress, SpeechOperationSummary, SpeechPriority, SpeechResourceLimit,
+  SpeechResultStatus, SpeechRuntimeOptions, SpeechRuntimeStats, SpeechSegment, SpeechSource, SpeechStore, SpeechStream,
+  SpeechStreamRequest, SpeechUnitFacts, SuppliedSegment,
+  // Execution visibility: manifests, unit states, source mapping, events, runtime defaults, Script streams
+  ScriptStream, ScriptStreamOptions, SpeechManifest, SpeechOperationDefaults, SpeechOperationEvent, SpeechOperationSnapshot,
+  SpeechResultPlan, SpeechSourceMapping, SpeechSourceSnapshot, SpeechUnitPlan, SpeechUnitState, SpeechUnitStatus,
 } from "./contracts/index.js";
 

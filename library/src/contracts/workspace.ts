@@ -1,5 +1,6 @@
 // M5 workspace runtime contracts: a caller-selected directory with its own versioned state (characters, voice
 // assignments, generation records) and generated audio, opened with an explicitly supplied project configuration.
+import type { SpeechPriority } from "./speech.js";
 import type { Json, ValidationIssue } from "./index.js";
 import type { SpeechAudio, ValidationReport, VoiceIdentity, VoicePreset } from "./configuration.js";
 
@@ -141,6 +142,8 @@ export interface CharacterSpeechRequest {
   signal?: AbortSignal;
   /** Also save the audio and its generation record. Without it nothing is written. */
   save?: boolean;
+  /** (038) Scheduling priority when the context limits concurrency (default `normal`). */
+  priority?: SpeechPriority;
 }
 /** Generated character speech: the configuration's speech result plus what produced it. */
 export interface CharacterSpeech extends SpeechAudio {

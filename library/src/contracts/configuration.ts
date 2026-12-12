@@ -1,4 +1,5 @@
 import type { AudioFacts, Json, ValidationIssue } from "./index.js";
+import type { SpeechPriority } from "./speech.js";
 
 /** Service families a project configuration can define. */
 export type ServiceKind = "tts" | "llm";
@@ -461,6 +462,8 @@ export type SpeechRequest = SpeechTarget & {
   text: string;
   /** Cancels the local wait. A remote service may still finish its work. */
   signal?: AbortSignal;
+  /** (038) Scheduling priority when the context limits concurrency (default `normal`). */
+  priority?: SpeechPriority;
 };
 
 /** Why an operation is not possible or not ready. */
@@ -630,7 +633,10 @@ export interface SpeechAudio {
   readonly audio?: Readonly<AudioFacts>;
   readonly settings: Readonly<EffectiveSpeechSettings>;
   readonly textLength: number;
+  /** The service request, from receiving execution capacity to the answer (milliseconds). */
   readonly elapsedMs: number;
+  /** (038) Present when the request waited for execution capacity: the wait in milliseconds. */
+  readonly queuedMs?: number;
 }
 
 // ---------------------------------------------------------------------------------------------
