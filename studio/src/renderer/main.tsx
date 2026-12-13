@@ -1,10 +1,11 @@
 import { flushSaves, saveKeyOwner } from "./save.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AudioPlayer, usePlayback } from "./player.tsx";
 import { createRoot } from "react-dom/client";
 import { Electroview } from "electrobun/view";
 import { createStudioClient, StudioError } from "../bridge/client.ts";
 import type { PreviewTarget, Request, Snapshot, StudioRpc, Take } from "../bridge/protocol.ts";
-import { ErrorBox, Field, FileNameDialog, Modal, PasswordDialog, blobUrl, message } from "./common.tsx";
+import { ErrorBox, Field, FileNameDialog, Modal, PasswordDialog, message } from "./common.tsx";
 import type { Call, FormDraft, Problem, Section } from "./common.tsx";
 import type { CharacterForm } from "./workspace.tsx";
 import { DirectorPanel, directorLabel } from "./director.tsx";
@@ -37,47 +38,6 @@ type Dialog =
   | { kind: "unlock"; fileName: string }
   | { kind: "password"; then?: () => void; cancel?: () => void }
   | { kind: "upgrade"; done: (saved: boolean) => void };
-
-/** One shared audio element. Audio bytes are fetched from the Host on first play and kept as blob URLs. */
-function usePlayer(call: Call, session: string | undefined) {
-  const element = useRef<HTMLAudioElement | null>(null);
-  const urls = useRef(new Map<string, string>());
-  const [current, setCurrent] = useState<string>();
-  const ownership = useRef(session); ownership.current = session;
-  const playback = useRef(0);
-  // Audio belongs to its project: switching projects stops playback and releases every blob.
-  useEffect(() => () => {
-    playback.current++;
-    element.current?.pause();
-    element.current?.removeAttribute("src");
-    element.current?.load();
-    for (const url of urls.current.values()) URL.revokeObjectURL(url);
-    urls.current.clear();
-    setCurrent(undefined);
-  }, [session]);
-  /** Play Host audio by key; bytes are fetched once and kept as a blob URL for this project. */
-  async function playAudio(key: string, load: () => Promise<{ mimeType: string; data: string }>) {
-    const owner = ownership.current;
-    const request = ++playback.current;
-    const audio = element.current!;
-    let url = urls.current.get(key);
-    if (!url) {
-      const data = await load();
-      if (owner !== ownership.current || request !== playback.current) return;
-      url = blobUrl(data);
-      urls.current.set(key, url);
-    }
-    if (audio.src !== url) audio.src = url;
-    setCurrent(key);
-    try { await audio.play(); } catch (cause) {
-      // A later Play, Pause or session cleanup owns the element now. Its interruption is not a playback failure.
-      if (owner !== ownership.current || request !== playback.current) return;
-      throw cause;
-    }
-  }
-  const play = (take: Take) => playAudio(take.id, async () => (await call("audioData", { take: take.id })).result);
-  return { element, current, play, playAudio, pause: () => { playback.current++; element.current?.pause(); } };
-}
 
 /**
  * M10 navigation: product functions, not SDK components. Each entry owns related views (`Section` values) that open
@@ -132,7 +92,6 @@ function Studio() {
   const [connectionError, setConnectionError] = useState<string>();
   const [client] = useState(() => createStudioClient((request: Request) => rpc.request.studio(request), setSnapshot));
   const call: Call = (op, args) => client.call(op as never, args) as Promise<any>;
-  const [playing, setPlaying] = useState(false);
   const session = snapshot?.project?.session;
   // Drafts belong only to this opening of this workspace, and survive page/record navigation.
   const characterDrafts = useMemo(() => new Map<string, FormDraft<CharacterForm>>(), [session, snapshot?.project?.workspace?.opening]);
@@ -141,7 +100,8 @@ function Studio() {
     const opening = snapshot?.project?.workspace?.opening;
     if (opening) rpc.send.characterDrafts({ opening, dirty: hasCharacterDrafts() });
   };
-  const player = usePlayer(call, snapshot?.workbench ? `${snapshot.workbench.opening}:${snapshot.workbench.script.source.sha256}:${snapshot.workbench.run?.id ?? ""}` : undefined);
+  const player = usePlayback(call, snapshot?.project ? `${snapshot.project.session}:${snapshot.workbench.opening}` : undefined,
+    snapshot?.workbench.opening, snapshot?.workbench.progressive, (cause) => fail(cause));
   const info = (text: string) => setBanner({ kind: "info", text, issues: [] });
   const fail = (cause: unknown) => {
     if (cause instanceof StudioError && cause.code === "STALE") return; // a result for a project that is no longer open
@@ -149,8 +109,8 @@ function Studio() {
     setBanner({ kind: "error", text, issues });
   };
   const playerState: Player = {
-    current: player.current, playing, pause: player.pause,
-    play: async (take) => { try { await player.play(take); } catch (cause) { fail(cause); } },
+    current: player.current, playing: player.playing && player.source?.kind === "audio", pause: player.pause, playback: player,
+    play: async (take) => { try { await player.playAudio(take.id, async () => (await call("audioData", { take: take.id })).result); } catch (cause) { fail(cause); } },
     playAudio: async (key, load) => { try { await player.playAudio(key, load); } catch (cause) { fail(cause); } },
     exportTake: (take) => setDialog({ kind: "exportAudio", take }),
     saveTake: async (take) => {
@@ -278,6 +238,17 @@ function Studio() {
     }
   };
   const owner = ownerOf(section);
+  // What Play starts when nothing is loaded: on Script, its progressive audio or its completed run; elsewhere, the latest take.
+  const wb = snapshot.workbench;
+  const runAudio = wb.run?.output ? { label: "Play run", start: () => playerState.playAudio(`script:${wb.opening}:${wb.run!.id}:${wb.run!.updatedAt}`,
+    async () => (await call("workbenchAudio", { opening: wb.opening, run: wb.run!.id, segmentId: null })).result) } : undefined;
+  const scriptCue = wb.progressive.method !== "run" && wb.progressive.outcome !== "idle" ? { label: "Listen to Script", start: player.listen } : runAudio;
+  const cue = section === "script" ? scriptCue
+    : latest?.state === "succeeded" && latest.audio ? { label: "Play latest speech", start: () => playerState.play(latest) } : undefined;
+  // The active source decides the presentation (progressive Script audio: Chunk; any other audio: Continuous), so page
+  // navigation never changes it. With no source, the page and the selected generation method decide.
+  const presentation = player.source ? player.source.kind === "script" ? "chunk" : "continuous"
+    : section === "script" && wb.progressive.method !== "run" ? "chunk" : "continuous";
   const tabStrip = tabs[owner] && <div className="tabs" role="tablist">{tabs[owner]!.map(([id, label]) =>
     <button key={id} role="tab" aria-selected={section === id} className={section === id ? "selected" : ""} data-testid={`tab-${id}`} onClick={() => setSection(id)}>{label}</button>)}</div>;
   const fileDialog = dialog?.kind === "file" ? dialog : undefined;
@@ -304,7 +275,7 @@ function Studio() {
           })}</div>)}
       </nav>
       <main className={`content ${section === "script" ? "script-content" : ""}`}>
-        <div className="script-page" hidden={section !== "script"}><WorkbenchPanel key={project.session} snapshot={snapshot} call={call} player={playerState}
+        <div className="script-page" hidden={section !== "script"}><WorkbenchPanel key={project.session} snapshot={snapshot} call={call} player={playerState} visible={section === "script"}
           navigate={navigate} reportDraft={(opening, dirty) => rpc.send.workbenchDrafts({ opening, dirty })} /></div>
         {tabStrip}
         {section === "services" && <ServicesPanel snapshot={snapshot} call={call} selected={selection.services} select={select("services")} />}
@@ -321,9 +292,9 @@ function Studio() {
       </main>
     </div>}
     <footer className={`player ${section === "script" ? "script-player" : ""}`} aria-label="Player" hidden={!project}>
-      {section !== "script" && (latest ? <TakeRow take={latest} player={playerState} /> : <span className="muted">Generated speech appears here.</span>)}
-      <audio ref={player.element} controls data-testid="audio" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)} />
+      <div className="player-context">{section !== "script" && (latest ? <TakeRow take={latest} player={playerState} /> : <span className="muted">Generated speech appears here.</span>)}</div>
+      <AudioPlayer playback={player} presentation={presentation} cue={cue} onError={fail} />
+      <audio {...player.audioProps} hidden data-testid="audio" />
     </footer>
 
     {dialog?.kind === "unsaved" && <Modal title="Unsaved changes" testid="unsaved-dialog" onCancel={() => setDialog(undefined)}>

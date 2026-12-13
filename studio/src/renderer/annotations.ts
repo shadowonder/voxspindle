@@ -44,3 +44,25 @@ export function sentenceAt(sentences: readonly { start: number; end: number }[],
 export function selectionScope(text: string, sentences: readonly { start: number; end: number }[], start: number, end: number) {
   return { characters: [...text.slice(start, end)].length, sentences: sentences.filter((item) => item.start < end && item.end > start).length };
 }
+
+/** The first rendered box of the character at a UTF-16 offset in the mirror (presentation geometry only). */
+export function offsetRect(root: HTMLElement, offset: number): DOMRect | undefined {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let at = 0;
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text, length = node.data.length;
+    if (offset < at + length) {
+      const range = document.createRange(); range.setStart(node, offset - at); range.setEnd(node, Math.min(length, offset - at + 1));
+      return range.getClientRects()[0] ?? range.getBoundingClientRect();
+    }
+    at += length;
+  }
+}
+
+/**
+ * Width weight of a unit: its letters, digits and pictographs (code points). Whitespace and punctuation weigh nothing, so
+ * a punctuation-only unit keeps only the minimum width. Presentation only: the SDK's text is never re-segmented.
+ */
+export function readableWeight(text: string): number {
+  return text.match(/[\p{L}\p{N}\p{Extended_Pictographic}]/gu)?.length ?? 0;
+}

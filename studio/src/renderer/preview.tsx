@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PreviewTarget, ReadinessView, Snapshot, Take } from "../bridge/protocol.ts";
+import type { Call } from "./common.tsx";
 import { ErrorBox, Field, ReadinessList, message, voiceLabel } from "./common.tsx";
 import type { Problem } from "./common.tsx";
+import type { Playback } from "./player.tsx";
 
 export const sampleText = "你为什么现在才回来？我已经等了你很久了。";
 
@@ -15,6 +17,8 @@ export interface Player {
   exportTake(take: Take): void;
   /** M5: keep a character preview in its workspace. */
   saveTake(take: Take): Promise<void>;
+  /** The one Global Player's playback facts and operations (current unit, source mapping, stop, navigation). */
+  playback: Playback;
 }
 export type Generate = (target: PreviewTarget, text: string, label: string) => Promise<void>;
 
@@ -99,4 +103,67 @@ export function QuickPreview({ snapshot, target, readiness, label, generate, pla
     <ErrorBox error={error} />
     {latest && <TakeRow take={latest} player={player} />}
   </div>;
+}
+
+/** A short fingerprint of the Project configuration: preview audio keyed by it is requested again after any change. */
+function configurationKey(document: unknown): string {
+  let hash = 2166136261;
+  for (const unit of JSON.stringify(document ?? null)) hash = Math.imul(hash ^ unit.charCodeAt(0), 16777619);
+  return (hash >>> 0).toString(36);
+}
+class Superseded extends Error {}
+
+const listenIcons = {
+  reference: <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 7v2M5 4.5v7M8 2.5v11M11 5v6M14 7v2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" fill="none" /></svg>,
+  sample: <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2.8v10.4c0 .5.5.8.9.5l7.8-5.2c.4-.3.4-.8 0-1L4.9 2.3c-.4-.3-.9 0-.9.5Z" fill="currentColor" /><path d="M13 1.2v2.6M11.7 2.5h2.6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" /></svg>,
+  busy: <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2a6 6 0 1 0 6 6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" fill="none" /></svg>,
+};
+
+/**
+ * Director Casting: hear the selected Actor Preset before applying a Character. The first button plays the Preset voice's
+ * reference recording (no synthesis); the second speaks the standard sample with the Preset's effective settings through
+ * the Host and the SDK speech cache. Both play in the one Global Player. Nothing is applied, cast or saved.
+ * `owner` names what the choice belongs to (the proposal); with the Preset, the Project session and the Script it bounds a
+ * request's life: a result that arrives after any of them changed, after a newer request here, or after unmount (Apply,
+ * Dismiss) never plays and reports nothing. The Player itself drops a load overtaken by newer playback anywhere.
+ */
+export function PresetListen({ snapshot, call, player, presetId, owner, testid }: {
+  snapshot: Snapshot; call: Call; player: Player; presetId: string | null; owner: string; testid: string;
+}) {
+  const [pending, setPending] = useState<number>();
+  const [error, setError] = useState<string>();
+  // The number of the only request whose result may still play here: each request takes the next one, and so does any
+  // change of what the selection belongs to and the unmount.
+  const latest = useRef(0);
+  const scope = `${snapshot.project?.session}:${snapshot.workbench.opening}:${owner}:${presetId}`;
+  useEffect(() => { latest.current++; setPending(undefined); setError(undefined); return () => { latest.current++; }; }, [scope]);
+  const document = snapshot.project?.document;
+  const preset = presetId ? document?.presets.find((item) => item.id === presetId) : undefined;
+  const voice = preset ? document?.voices.find((item) => item.id === preset.voiceId) : undefined;
+  const source = voice?.source as { type?: string; assetId?: string } | undefined;
+  const reference = voice && source?.type === "reference" && source.assetId ? { id: String(voice.id), key: `voice:${String(voice.id)}:${source.assetId}` } : undefined;
+  async function listen(key: string, load: Parameters<Playback["playAudio"]>[1], busy: boolean) {
+    const request = ++latest.current;
+    setPending(busy ? request : undefined); setError(undefined);
+    try {
+      await player.playback.playAudio(key, async () => {
+        const result = await load();
+        if (latest.current !== request) throw new Superseded();
+        return result;
+      });
+    } catch (cause) {
+      if (!(cause instanceof Superseded) && latest.current === request) setError(message(cause).text);
+    } finally { setPending((value) => value === request ? undefined : value); }
+  }
+  const busy = pending !== undefined;
+  return <>
+    <button type="button" className="listen-button" data-testid={`${testid}-reference`} disabled={!reference}
+      aria-label="Play reference recording" title={reference ? `Play the reference recording of ${String(voice!.name)}` : "This Preset's voice has no reference recording"}
+      onClick={() => { if (reference) void listen(reference.key, async () => (await call("voiceAudio", { id: reference.id })).result, false); }}>{listenIcons.reference}</button>
+    <button type="button" className={`listen-button${busy ? " busy" : ""}`} data-testid={`${testid}-sample`} disabled={!presetId || busy}
+      aria-label="Generate and play a sample" title={busy ? "Generating the sample…" : "Generate and play “使用这一个声线播放。” with this Preset"}
+      onClick={() => { if (presetId) void listen(`casting:${presetId}:${configurationKey(document)}`,
+        async () => (await call("castingPreview", { presetId })).result, true); }}>{busy ? listenIcons.busy : listenIcons.sample}</button>
+    {error && <small className="listen-error" role="alert" data-testid={`${testid}-error`}>{error}</small>}
+  </>;
 }

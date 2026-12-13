@@ -1,19 +1,22 @@
 import { useDraftSave } from "./save.ts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { Snapshot, WorkbenchAction } from "../bridge/protocol.ts";
 import type { Call, Problem, Section } from "./common.tsx";
 import { ErrorBox, Field, Modal, message } from "./common.tsx";
-import { actorColor, documentSpans, fragments, pointOffset, selectionScope, sentenceAt } from "./annotations.ts";
+import { actorColor, documentSpans, fragments, offsetRect, pointOffset, selectionScope, sentenceAt } from "./annotations.ts";
+import { ChunkNavigation, readableWeight } from "./chunks.tsx";
+import type { ChunkSegment } from "./chunks.tsx";
 import { directorLabel } from "./director.tsx";
 import type { Player } from "./preview.tsx";
-import { checkDecorationGeometry, generationState, prototypeScript } from "./live-prototype.ts";
+import { PresetListen } from "./preview.tsx";
 
 const proposalTextOf = (proposal: unknown) => Array.isArray(proposal)
   ? proposal.map((item: { slot: string; text: string }) => `${item.slot}:\n${item.text}`).join("\n\n") : "";
 
-export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }: {
-  snapshot: Snapshot; call: Call; player: Player; reportDraft: (opening: string, dirty: boolean) => void; navigate: (section: Section) => void;
+export function WorkbenchPanel({ snapshot, call, player, visible, reportDraft, navigate }: {
+  /** The Script page is shown. The Workbench stays mounted (and its playback continues) on other pages. */
+  snapshot: Snapshot; call: Call; player: Player; visible: boolean; reportDraft: (opening: string, dirty: boolean) => void; navigate: (section: Section) => void;
 }) {
   const wb = snapshot.workbench, script = wb.script;
   const [text, setText] = useState(script.source.text);
@@ -38,12 +41,11 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
   const submitted = useRef(script.source.text);
   const documentId = useRef(script.id);
   const [hover, setHover] = useState<number>();
-  const [demo, setDemo] = useState(false);
-  const [demoTick, setDemoTick] = useState(0);
-  const [demoCursor, setDemoCursor] = useState(0);
-  const [demoPaused, setDemoPaused] = useState(false);
-  const [demoFollow, setDemoFollow] = useState(false);
-  const [layoutEvidence, setLayoutEvidence] = useState<string>();
+  // Follow Playback (S2): on by default; manual scrolling, typing or selecting holds it until the user resumes it.
+  const [follow, setFollow] = useState(true);
+  const [held, setHeld] = useState(false);
+  const markerLayer = useRef<HTMLDivElement>(null);
+  const [layoutTick, setLayoutTick] = useState(0);
   // The native selection (UTF-16, half-open). Collapsed, it is the caret, whose sentence is the active sentence: a
   // presentation state only, never a Script annotation and never a native "select the sentence" (M10).
   const [sel, setSel] = useState<{ start: number; end: number; focused: boolean }>({ start: 0, end: 0, focused: false });
@@ -55,7 +57,15 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
   // Failed reflects the latest operation only: the Host clears it when any other action starts (M10 follow-up).
   const analysisFailed = wb.failed === "analyse" && !!wb.error;
   const director = snapshot.project?.director;
-  const track = (input: HTMLTextAreaElement) => setSel({ start: input.selectionStart, end: input.selectionEnd, focused: true });
+  const track = (input: HTMLTextAreaElement) => {
+    setSel({ start: input.selectionStart, end: input.selectionEnd, focused: true });
+    if (input.selectionStart !== input.selectionEnd) setHeld(true);
+  };
+  /** The mirror and the marker layer follow the textarea's scroll position. */
+  const syncScroll = (input: HTMLTextAreaElement) => {
+    if (doc.current) { doc.current.scrollTop = input.scrollTop; doc.current.scrollLeft = input.scrollLeft; }
+    if (markerLayer.current) markerLayer.current.style.transform = `translateY(${-input.scrollTop}px)`;
+  };
   useEffect(() => {
     // Selection changes that raise no key or mouse event in the textarea (Select All from a menu, programmatic changes).
     const changed = () => { if (editor.current && document.activeElement === editor.current) track(editor.current); };
@@ -64,7 +74,7 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
   }, []);
   useEffect(() => {
     if (documentId.current !== script.id || textRef.current === submitted.current) setText(script.source.text);
-    if (documentId.current !== script.id) { setChoice(undefined); setName(script.name); setDemo(false); setDemoTick(0); setDemoCursor(0); setLayoutEvidence(undefined); }
+    if (documentId.current !== script.id) { setChoice(undefined); setName(script.name); }
     documentId.current = script.id;
   }, [script.id, script.source.sha256]);
   useEffect(() => { if (nameRef.current === submittedName.current) setName(script.name); }, [script.name]);
@@ -211,6 +221,31 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
     await act(action, { range, ...(assignment && { assignment }) });
   }
   const busy = pending || !!wb.job;
+  const completeRun = wb.progressive.method === "run";
+  const generating = wb.progressive.active || wb.job?.kind === "generate";
+  /** A new method replaces the generation and playback context (Host); this Script's completed-run audio stops too. */
+  function changeMethod(method: string) {
+    const source = player.playback.source;
+    if (source?.kind === "audio" && source.key.startsWith(`script:${wb.opening}:`)) player.playback.stop();
+    void act("method", { method });
+  }
+  /**
+   * Generate hands an idle Player back to this Script: a paused or finished source that is not this Script's audio (for
+   * example an ended Voice preview) is released, so Play reaches the Script's ready or reused audio. Playing audio is kept.
+   */
+  function startGeneration() {
+    const { source, playing } = player.playback;
+    if (source?.kind === "audio" && !playing && !source.key.startsWith(`script:${wb.opening}:`)) player.playback.stop();
+    void act(completeRun ? "generate" : "stream");
+  }
+  // Audio of a superseded run stops like superseded progressive audio, so Play always means this Script's current audio.
+  const runKey = wb.run ? `script:${wb.opening}:${wb.run.id}:${wb.run.updatedAt}` : "";
+  useEffect(() => {
+    const source = player.playback.source;
+    if (source?.kind === "audio" && source.key.startsWith(`script:${wb.opening}:`) && (!runKey || !source.key.startsWith(runKey))) player.playback.stop();
+  }, [runKey]);
+  // The current playback unit of this Script's context: Editor decoration, Chunk Navigation and Follow Playback read it.
+  const playing = player.playback.source?.kind === "script" && player.playback.source.context === wb.progressive.context ? player.playback.unit : undefined;
   useDraftSave("script", true, async () => {
     if (busy || saveDialog || composing.current) return false;
     if (wb.workspace) await save(false); else { await flush(); setSaveDialog(true); }
@@ -227,30 +262,71 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
       color: target ? actorColor("presetId" in target ? target.presetId : `voice:${target.voiceId}`) : undefined, unresolved: (!!range?.characterId && !character?.voice) || wb.pendingRanges.some((item) => item.start <= at && item.end > at) };
   };
   const synced = text === script.source.text;
-  const demoRanges = synced ? wb.sentences : [];
+  // S2: Chunk Navigation, the reading decoration, generation markers and Follow Playback all read this Script's progressive
+  // view (Host, SDK manifest and unit states) and the one Playback engine; none keeps its own index.
+  const playback = player.playback;
+  const units = wb.progressive.units;
+  const speaking = synced ? playing?.source?.ranges ?? [] : [];
+  const excerpt = (unit: typeof units[number]) => {
+    const value = (synced && unit.source ? unit.source.ranges.map((item) => text.slice(item.start, item.end)).join("") : unit.text).replace(/\s+/g, " ").trim();
+    return value.length > 72 ? `${value.slice(0, 71)}…` : value;
+  };
+  const speakerOf = (unit: typeof units[number]) => {
+    const character = unit.characterId ? wb.characters.find((item) => item.id === unit.characterId)?.name : undefined;
+    const target = unit.target;
+    const actor = !target ? undefined : "presetId" in target ? actors.find((item) => item.id === target.presetId)?.name as string | undefined : voiceName(target.voiceId);
+    return [character, actor].filter(Boolean).join(" · ");
+  };
+  const playable = new Set(playback.parts.map((part) => part.unit));
+  const segments: ChunkSegment[] = units.map((unit, index) => {
+    const current = playing?.unit === unit.unit, played = playback.played.has(unit.unit);
+    const generation = unit.ready ? "generated" : unit.state === "failed" ? "failed" : unit.state === "active" ? "generating" : "waiting";
+    const status = current ? playback.waiting ? "Waiting for audio" : playback.playing ? "Playing" : "Paused"
+      : unit.ready ? played ? "Played" : playable.has(unit.unit) ? "Ready" : "Ready · plays after earlier units"
+      : generation === "failed" ? "Failed" : generation === "generating" ? "Generating" : unit.state === "cancelled" ? "Stopped" : "Waiting";
+    return { unit: unit.unit, weight: readableWeight(unit.text), generation, playable: playable.has(unit.unit), played, current,
+      tip: { title: `Unit ${index + 1} of ${units.length} · ${status}`, excerpt: excerpt(unit),
+        details: [speakerOf(unit), unit.ready ? `${unit.duration.toFixed(1)} s` : "", unit.error ?? ""].filter(Boolean) } };
+  });
+  // Generating and Failed markers sit in the editor's left padding, one per visual line, so they never cover text.
+  const flagged = synced ? units.filter((unit) => unit.source && !unit.ready && (unit.state === "active" || unit.state === "failed")) : [];
+  const flaggedKey = flagged.map((unit) => `${unit.unit}:${unit.state}`).join(",");
+  const [markers, setMarkers] = useState<{ top: number; failed: boolean; units: typeof units }[]>([]);
   useEffect(() => {
-    if (!demo || demoTick >= 26) return;
-    const timer = setTimeout(() => setDemoTick((value) => value + 1), 950);
-    return () => clearTimeout(timer);
-  }, [demo, demoTick]);
-  useEffect(() => {
-    if (!demo || demoPaused || demoCursor >= demoRanges.length || generationState(demoCursor, demoTick) !== "ready") return;
-    const timer = setTimeout(() => setDemoCursor((value) => value + 1), 1700);
-    return () => clearTimeout(timer);
-  }, [demo, demoPaused, demoCursor, demoTick, demoRanges.length]);
-  useEffect(() => {
-    if (!demo || !demoFollow || demoPaused || !synced || composing.current || sel.start !== sel.end || demoCursor >= demoRanges.length) return;
-    const input = editor.current, mirror = doc.current;
-    const target = mirror?.querySelector<HTMLElement>(`[data-demo-index="${demoCursor}"]`);
-    if (!input || !mirror || !target) return;
-    const first = target.getClientRects()[0], viewport = input.getBoundingClientRect();
-    if (!first) return;
-    const top = viewport.top + 48, bottom = viewport.bottom - 64;
-    if (first.top < top || first.bottom > bottom) {
-      input.scrollTop += first.top < top ? first.top - top : first.bottom - bottom;
-      mirror.scrollTop = input.scrollTop;
+    const input = editor.current;
+    if (!input) return;
+    const observer = new ResizeObserver(() => setLayoutTick((value) => value + 1)); observer.observe(input);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const mirror = doc.current;
+    if (!mirror || !flagged.length) { setMarkers((previous) => previous.length ? [] : previous); return; }
+    const style = getComputedStyle(mirror), line = parseFloat(style.lineHeight), padding = parseFloat(style.paddingTop);
+    const origin = mirror.getBoundingClientRect().top - mirror.scrollTop + padding;
+    const lines = new Map<number, { top: number; failed: boolean; units: typeof units }>();
+    for (const unit of flagged) {
+      const rect = offsetRect(mirror, unit.source!.ranges[0]?.start ?? unit.source!.start);
+      if (!rect) continue;
+      const row = Math.floor((rect.top + rect.height / 2 - origin) / line);
+      const entry = lines.get(row) ?? { top: padding + row * line + line / 2, failed: false, units: [] };
+      entry.failed ||= unit.state === "failed"; entry.units.push(unit); lines.set(row, entry);
     }
-  }, [demo, demoFollow, demoPaused, demoCursor, demoTick, synced, sel.start, sel.end, demoRanges.length]);
+    setMarkers([...lines.values()]);
+  }, [flaggedKey, text, synced, layoutTick, script.ranges, visible]);
+  useLayoutEffect(() => { if (editor.current) syncScroll(editor.current); }, [markers]);
+  const following = follow && !held;
+  // Hidden, the editor has no geometry and must not scroll; on return to Script it catches up with the reading range.
+  useEffect(() => {
+    if (!visible || !following || !speaking.length) return;
+    const input = editor.current, marks = doc.current ? [...doc.current.querySelectorAll<HTMLElement>(".speaking")] : [];
+    const first = marks[0]?.getClientRects()[0], last = marks.length ? [...marks.at(-1)!.getClientRects()].at(-1) : undefined;
+    if (!input || !first || !last) return;
+    const view = input.getBoundingClientRect(), margin = 24;
+    if (first.top >= view.top + margin && last.bottom <= view.bottom - margin) return;
+    // Bring the reading range a third of the way down, or its start near the top when the range is taller than that allows.
+    const offset = Math.max(margin, Math.min(view.height / 3, view.height - margin - (last.bottom - first.top)));
+    input.scrollTop += first.top - view.top - offset; syncScroll(input);
+  }, [visible, following, playing?.unit, playing?.key, synced]);
   const selected = sel.start !== sel.end && synced ? selectionScope(text, wb.sentences, sel.start, sel.end) : undefined;
   const active = sel.focused && sel.start === sel.end && synced ? sentenceAt(wb.sentences, sel.start) : undefined;
   const attention = !!wb.plan && (wb.plan.characters.some((item) => item.status !== "existing") || wb.notices.length > 0) || !!proposalTextOf(wb.proposal);
@@ -295,18 +371,15 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
     <ErrorBox error={error} />
     {wb.error && <div className="error" role="alert" data-testid="wb-error">{wb.failed === "analyse" ? "Director analysis failed: " : wb.failed ? "Could not generate: " : ""}{wb.error}</div>}
     <div className="wb-stage">
-      <div className="unified-editor">
+      <div className={`unified-editor${playing && !playback.playing ? " paused" : ""}`} data-playback-unit={playing?.unit} data-playback-source={playing?.source ? `${playing.source.start}-${playing.source.end}` : undefined}>
         <div ref={doc} className="annotation-layer editor-text" aria-hidden="true" data-testid="wb-annotations">
-          {synced ? documentSpans(text.length, wb.sentences).map((sentence, index) => {
-            const demoIndex = sentence.sentence ? wb.sentences.findIndex((item) => item.start === sentence.start) : -1;
-            const generation = demo && demoIndex >= 0 ? generationState(demoIndex, demoTick) : undefined;
-            const playback = demo && demoIndex >= 0 ? demoIndex < demoCursor ? "played" : demoIndex === demoCursor ? demoPaused ? "paused" : generation === "ready" ? "playing" : "waiting" : "not-played" : undefined;
-            return <span key={index} data-demo-index={demoIndex >= 0 ? demoIndex : undefined} className={!sentence.sentence ? ""
-              : `sentence${wb.sentences[hover ?? -1]?.start === sentence.start ? " hovered" : ""}${active?.start === sentence.start ? " active" : ""}${generation ? ` demo-${generation}` : ""}${playback ? ` playback-${playback}` : ""}`}>
-            {fragments(sentence.start, sentence.end, [...script.ranges, ...script.omissions, ...wb.pendingRanges]).map((part) => {
+          {synced ? documentSpans(text.length, wb.sentences).map((sentence, index) => <span key={index} className={!sentence.sentence ? ""
+            : `sentence${wb.sentences[hover ?? -1]?.start === sentence.start ? " hovered" : ""}${active?.start === sentence.start ? " active" : ""}`}>
+            {fragments(sentence.start, sentence.end, [...script.ranges, ...script.omissions, ...wb.pendingRanges, ...speaking]).map((part) => {
               const actor = actorFor(part.start); const omitted = script.omissions.some((item) => item.start <= part.start && item.end > part.start);
-              return <span key={part.start} className={`annotation ${actor.color ? "assigned" : ""} ${omitted ? "omitted" : ""} ${actor.unresolved ? "unresolved" : ""}`} style={actor.color ? { backgroundColor: actor.color } : undefined}>{text.slice(part.start, part.end)}</span>;
-            })}</span>}) : text}<span>{"\n"}</span>
+              const spoken = speaking.some((item) => item.start <= part.start && item.end > part.start);
+              return <span key={part.start} className={`annotation ${actor.color ? "assigned" : ""} ${omitted ? "omitted" : ""} ${actor.unresolved ? "unresolved" : ""}${spoken ? " speaking" : ""}`} style={actor.color ? { backgroundColor: actor.color } : undefined}>{text.slice(part.start, part.end)}</span>;
+            })}</span>) : text}<span>{"\n"}</span>
         </div>
         <textarea ref={editor} className="source-editor editor-text" data-testid="wb-source" aria-label="Script source" spellCheck={false} value={text} disabled={!!wb.job}
           placeholder="Paste or write your Script…" onSelect={(event) => track(event.currentTarget)} onKeyUp={(event) => track(event.currentTarget)}
@@ -314,15 +387,26 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
           onCompositionStart={() => { composing.current = true; setChoice(undefined); }}
           onCompositionEnd={(event) => { composing.current = false; textRef.current = event.currentTarget.value; setText(textRef.current); void flush().catch((cause) => setError(message(cause))); }}
           onChange={(event) => { textRef.current = event.target.value; setText(event.target.value); track(event.target); setChoice(undefined); reportDraft(wb.opening, event.target.value !== script.source.text); }}
-          onScroll={(event) => { if (doc.current) { doc.current.scrollTop = event.currentTarget.scrollTop; doc.current.scrollLeft = event.currentTarget.scrollLeft; } }}
-          onWheel={() => setDemoFollow(false)}
+          onScroll={(event) => syncScroll(event.currentTarget)}
+          onWheel={() => setHeld(true)}
           onMouseDown={(event) => {
+            if (event.nativeEvent.offsetX >= event.currentTarget.clientWidth) setHeld(true); // the scrollbar
             if (event.button === 2 && !event.shiftKey) {
               contextSelection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd, source: textRef.current };
               event.preventDefault();
             }
           }} onContextMenu={(event) => void openContext(event)} onMouseMove={trackHover} onMouseLeave={() => setHover(undefined)} onMouseUp={(event) => track(event.currentTarget)}
-          onKeyDown={(event) => { if (event.altKey && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void openAtCaret(); } }} />
+          onKeyDown={(event) => {
+            if (!["Shift", "Meta", "Control", "Alt", "CapsLock"].includes(event.key)) setHeld(true);
+            if (event.altKey && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void openAtCaret(); }
+          }} />
+        <div className="gen-markers"><div ref={markerLayer} className="gen-markers-content">
+          {markers.map((line) => <span key={line.top} className={`gen-marker ${line.failed ? "failed" : "generating"}`} style={{ top: line.top }} data-testid="gen-marker">
+            <span className="gen-tip" role="tooltip">{line.units.map((unit) => <span key={unit.unit}>
+              <strong>{unit.state === "failed" ? "Failed" : "Generating"} · unit {unit.unit + 1} of {units.length}</strong>{excerpt(unit)}
+              {speakerOf(unit) && <small>{speakerOf(unit)}</small>}{unit.error && <small className="gen-error">{unit.error}</small>}</span>)}</span>
+          </span>)}
+        </div></div>
       </div>
       {panel && <aside className="wb-inspector" aria-label={panel}>
         <div className="inspector-title"><strong>{({ documents: "Scripts", director: "Director", pacing: "Pacing" })[panel]}</strong><button className="quiet" onClick={() => setPanel(undefined)} aria-label="Close panel">✕</button></div>
@@ -347,7 +431,9 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
               {character.issues.map((issue, index) => <small key={index} className="error">{issue}</small>)}
               <small>Actor: {character.actor?.name ?? "Unresolved"}</small>
               <select disabled={busy} aria-label={`Resolve ${character.name} identity`} value={character.characterId ?? ""} onChange={(event) => void act("resolve", { ref: character.ref, characterId: event.target.value })}><option value="">New Character / unresolved</option>{wb.characters.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
-              <select disabled={busy} aria-label={`Actor for ${character.name}`} value={character.actor?.presetId ?? ""} onChange={(event) => void act("resolve", { ref: character.ref, target: { presetId: event.target.value } })}><option value="" disabled>Choose actor…</option>{actors.map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.name)}</option>)}</select>
+              <div className="actor-pick"><select disabled={busy} aria-label={`Actor for ${character.name}`} value={character.actor?.presetId ?? ""} onChange={(event) => void act("resolve", { ref: character.ref, target: { presetId: event.target.value } })}><option value="" disabled>Choose actor…</option>{actors.map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.name)}</option>)}</select>
+                <PresetListen snapshot={snapshot} call={call} player={player} presetId={character.actor?.presetId ?? null}
+                  owner={`${character.ref}:${character.name}:${character.characterId ?? ""}`} testid={`casting-listen-${character.ref}`} /></div>
               <button className="secondary" disabled={busy} onClick={() => void act("apply", { characters: [character.ref] })}>Apply</button>
             </div>)}
             <div className="actions">
@@ -391,40 +477,32 @@ export function WorkbenchPanel({ snapshot, call, player, reportDraft, navigate }
         </>}
       </aside>}
     </div>
+    {!completeRun && <div className="chunk-row">
+      <ChunkNavigation segments={segments} onSelect={(unit) => void playback.playUnit(unit).catch((cause) => setError(message(cause)))} />
+      <button className={`follow-toggle${follow ? held ? " held" : " on" : ""}`} data-testid="wb-follow" aria-pressed={following}
+        title={!follow ? "Follow Playback is off: keep the reading position in view" : held ? "Following is held after scrolling or editing: resume it" : "Following the reading position: turn off"}
+        onClick={() => { if (follow && held) setHeld(false); else { setFollow(!follow); setHeld(false); } }}>
+        <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 2.5v8m0 0-3-3m3 3 3-3M3 13.5h10" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        {follow && held ? "Resume follow" : "Follow"}</button>
+    </div>}
     {wb.run && !wb.run.matchesScript && <div className="annotation-notice" role="status">Saved audio preview · different Script or Project settings. Generate to hear the current Script.</div>}
     {!wb.plan && wb.notices.length > 0 && <div className="annotation-notice" role="status">Annotations updated: {[...new Set(wb.notices)].join(" · ")}</div>}
     <div className="wb-transport">
-      <button data-testid="wb-generate" disabled={busy || !text.trim()} onClick={() => void act("generate")}>{wb.job ? "Working…" : "Generate"}</button>
-      <button className="secondary" disabled={!wb.run?.output || busy} data-testid="wb-play" onClick={() => {
-        const run = wb.run!; void player.playAudio(`script:${wb.opening}:${run.id}:${run.updatedAt}`, async () => (await call("workbenchAudio", { opening: wb.opening, run: run.id, segmentId: null })).result);
-      }}>▶ Play</button>
-      <button className="quiet" disabled={!wb.run || busy} onClick={() => void act("regenerate")}>{wb.run && !wb.run.matchesScript ? "Regenerate saved run" : "Regenerate"}</button>
-      <div className="generation-status" role="status">{wb.job ? <>{wb.job.stage}{wb.job.total > 0 && <> · {wb.job.completed}/{wb.job.total}<progress value={wb.job.completed} max={wb.job.total} /></>}</> : wb.run ? `${wb.run.name} · ${wb.run.status} · ${wb.run.completed}/${wb.run.total} parts · ${wb.run.duration.toFixed(1)} s${wb.run.saved ? " · saved" : " · preview"}` : `${text.length.toLocaleString()} characters`}</div>
-      {wb.job && <button className="danger" onClick={() => void act("cancel")}>Cancel</button>}
+      <button data-testid="wb-generate" disabled={pending || (!generating && (busy || !text.trim()))} onClick={() => {
+        if (wb.progressive.active) void act("streamStop"); else if (wb.job?.kind === "generate") void act("cancel"); else startGeneration();
+      }}>{generating ? "Generating…" : "Generate"}</button>
+      <label className="generation-method">Method <select aria-label="Generation method" data-testid="wb-method" value={wb.progressive.method}
+        onChange={(event) => changeMethod(event.target.value)}>
+        <option value="sentence">By sentence</option><option value="paragraph">By paragraph</option><option value="technical">Long passage</option><option value="run">Complete run</option>
+      </select></label>
+      <span className="generation-count" role="status">{wb.progressive.total ? `${wb.progressive.generated} / ${wb.progressive.total} generated${wb.progressive.generating ? ` · ${wb.progressive.generating} generating` : ""}${wb.progressive.failed ? ` · ${wb.progressive.failed} failed` : ""}${wb.progressive.reused ? ` · ${wb.progressive.reused} reused` : ""}` : ""}</span>
+      <button className="quiet" disabled={!wb.run || busy || wb.progressive.active} onClick={() => void act("regenerate")}>{wb.run && !wb.run.matchesScript ? "Regenerate saved run" : "Regenerate"}</button>
+      <div className="generation-status" role="status">{wb.job ? `${wb.job.stage} · ${wb.job.completed}/${wb.job.total}` : wb.progressive.error ? wb.progressive.error : wb.progressive.outcome === "stopped" ? "Generation stopped · available audio retained" : wb.run ? `${wb.run.name} · ${wb.run.status} · ${wb.run.completed}/${wb.run.total} parts · ${wb.run.duration.toFixed(1)} s${wb.run.saved ? " · saved" : " · preview"}` : `${text.length.toLocaleString()} characters`}</div>
+      {wb.job && wb.job.kind !== "generate" && <button className="danger" onClick={() => void act("cancel")}>Cancel</button>}
       <button className="quiet" onClick={() => toggle("pacing")}>Pacing</button>
       <button className="quiet" disabled={!wb.run?.output || busy} onClick={async () => {
         try { await call("workbenchExport", { opening: wb.opening, run: wb.run!.id, fileName: script.name.replace(/[/\\:]/g, "-") || "speech" }); } catch (cause) { setError(message(cause)); }
       }}>Export…</button>
-    </div>
-    <div className="demo-controls" data-testid="live-prototype">
-      <button className="quiet" data-testid="demo-toggle" onClick={() => { setDemo(!demo); setDemoTick(0); setDemoCursor(0); setDemoPaused(false); }}>{demo ? "Close live preview" : "Explore live preview"}</button>
-      {demo && <><span className="muted">Simulated · no audio</span>
-        {!text && <button className="secondary" onClick={() => { textRef.current = prototypeScript; setText(prototypeScript); reportDraft(wb.opening, true); }}>Insert sample Script</button>}
-        <span>Generated {demoRanges.filter((_, index) => generationState(index, demoTick) === "ready").length}/{demoRanges.length}</span>
-        <progress aria-label="Simulated generation progress" value={demoRanges.filter((_, index) => generationState(index, demoTick) === "ready").length} max={Math.max(1, demoRanges.length)} />
-        <span>Playback {Math.min(demoCursor, demoRanges.length)}/{demoRanges.length}{demoCursor < demoRanges.length && generationState(demoCursor, demoTick) !== "ready" ? " · Waiting for next segment" : ""}</span>
-        <button className="quiet" onClick={() => setDemoPaused(!demoPaused)}>{demoPaused ? "Resume" : "Pause"}</button>
-        <button className="quiet" onClick={() => setDemoCursor((value) => Math.max(0, value - 1))}>Back</button>
-        <button className="quiet" onClick={() => setDemoCursor((value) => Math.min(demoRanges.length, value + 1))}>Skip / Forward</button>
-        <button className="quiet" disabled={!demoRanges.length} onClick={() => { setDemoTick(1000); setDemoCursor((value) => Math.min(demoRanges.length - 1, value + 30)); }}>Jump later</button>
-        <label className="check"><input type="checkbox" checked={demoFollow} onChange={(event) => setDemoFollow(event.target.checked)} />Follow playback</label>
-        <button className="quiet" onClick={() => {
-          if (!doc.current) return;
-          const result = checkDecorationGeometry(doc.current);
-          setLayoutEvidence(`${result.characters} UTF-16 positions · ${result.moved} moved · ${result.linesBefore}/${result.linesAfter} visual lines`);
-        }}>Check text layout</button>
-        {layoutEvidence && <span data-testid="demo-layout" role="status">{layoutEvidence}</span>}
-      </>}
     </div>
     {failed.length > 0 && <div className="run-problem" role="alert" data-testid="wb-run-problem">
       <strong>{wb.run!.completed} of {wb.run!.total} parts generated. {failed.length === 1 ? "One part" : `${failed.length} parts`} could not be completed.</strong>

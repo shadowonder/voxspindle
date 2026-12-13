@@ -1,8 +1,27 @@
 // Application state and resource ownership only. All composition and execution go through the public SDK.
 import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { FrameworkError } from "@voxspindle/library";
-import type { DirectorContext, DirectorProgress, DirectorRun, RunSummary, ProjectConfiguration, Script, SpeechPlan, VoxSpindle, Workspace } from "@voxspindle/library";
-import type { WorkbenchView, WorkbenchAction } from "../bridge/protocol.ts";
+import type { DirectorContext, DirectorProgress, DirectorRun, RunSummary, ProjectConfiguration, Script, SpeechPlan, ScriptStream, VoxSpindle, Workspace } from "@voxspindle/library";
+import type { WorkbenchView, WorkbenchAction, ProgressiveView } from "../bridge/protocol.ts";
+
+let checkedPlaybackTemp = false;
+async function removeStalePlayback() {
+  if (checkedPlaybackTemp) return;
+  checkedPlaybackTemp = true;
+  for (const name of await readdir(tmpdir())) {
+    const match = /^voxspindle-playback-(\d+)-[\w-]+$/.exec(name);
+    if (!match || Number(match[1]) === process.pid) continue;
+    try {
+      const pid = Number(match[1]);
+      try { process.kill(pid, 0); continue; } catch (cause) { if ((cause as NodeJS.ErrnoException).code !== "ESRCH") continue; }
+      const path = join(tmpdir(), name);
+      if (Date.now() - (await stat(path)).mtimeMs > 24 * 60 * 60_000) await rm(path, { recursive: true, force: true });
+    } catch { /* Another process may have removed it. */ }
+  }
+}
 
 export class Workbench {
   readonly vox: VoxSpindle;
@@ -29,6 +48,13 @@ export class Workbench {
   #changed: () => void;
   #clean: (text: string) => string;
   #serial: Promise<unknown> = Promise.resolve();
+  progressive: ProgressiveView = { context: randomUUID(), method: "sentence", active: false, outcome: "idle", total: 0,
+    generated: 0, generating: 0, failed: 0, reused: 0, error: null, units: [] };
+  #stream?: ScriptStream;
+  #generation = 0;
+  #audioDir?: string;
+  #audioBytes = 0;
+  #files = new Map<number, { path: string; mimeType: string }>();
   constructor(vox: VoxSpindle, changed: () => void, clean: (text: string) => string) {
     this.vox = vox; this.#changed = changed; this.#clean = clean;
     this.workspace = vox.workspaces.transient();
@@ -42,13 +68,15 @@ export class Workbench {
   }
   mutate(next: Script) {
     this.idle();
+    const speech = (value: Script) => JSON.stringify([value.source.sha256, value.narrator, value.ranges, value.omissions, value.pauses, value.pacing]);
+    if (speech(next) !== speech(this.script)) this.resetProgressive();
     this.undo.push(this.script); if (this.undo.length > 100) this.undo.shift(); this.redo = [];
     if (next.source.sha256 !== this.script.source.sha256) { this.plan = undefined; this.proposal = null; }
     this.script = next; this.run = undefined; this.error = null; this.failed = null;
     this.#changed();
   }
   useConfiguration(configuration: ProjectConfiguration) {
-    this.cancel(true); this.workspace.useConfiguration(configuration); this.run = undefined; this.plan = undefined; this.proposal = null;
+    this.cancel(true); this.resetProgressive(); this.workspace.useConfiguration(configuration); this.run = undefined; this.plan = undefined; this.proposal = null;
     this.opening = randomUUID(); this.#changed();
   }
   async refresh() {
@@ -59,7 +87,7 @@ export class Workbench {
     this.#changed();
   }
   async replaceWorkspace(workspace: Workspace, script?: Script) {
-    this.cancel(true); const previous = this.workspace;
+    this.cancel(true); this.resetProgressive(); const previous = this.workspace;
     this.workspace = workspace; this.opening = randomUUID();
     this.script = script ?? this.vox.scripts.create({ text: "", name: "Untitled Script" });
     this.baseline = JSON.stringify(this.script); this.draftDirty = false; this.undo = []; this.redo = []; this.run = undefined; this.plan = undefined; this.proposal = null;
@@ -88,6 +116,106 @@ export class Workbench {
     if (invalidate) { this.#controller = undefined; this.job = null; }
     else if (this.job) this.job = { ...this.job, stage: "Cancelling…" };
   }
+  stopProgressive() {
+    this.#generation++;
+    this.#stream?.cancel(); this.#stream = undefined;
+    this.progressive = { ...this.progressive, active: false, generating: 0,
+      outcome: this.progressive.outcome === "running" ? "stopped" : this.progressive.outcome };
+    this.#changed();
+  }
+  resetProgressive(method = this.progressive.method) {
+    this.stopProgressive();
+    const directory = this.#audioDir;
+    this.#audioDir = undefined; this.#audioBytes = 0; this.#files.clear();
+    if (directory) void rm(directory, { recursive: true, force: true }).catch(() => {});
+    this.progressive = { context: randomUUID(), method, active: false, outcome: "idle", total: 0,
+      generated: 0, generating: 0, failed: 0, reused: 0, error: null, units: [] };
+    this.#changed();
+  }
+  async dispose() {
+    this.stopProgressive();
+    const directory = this.#audioDir; this.#audioDir = undefined; this.#files.clear();
+    if (directory) await rm(directory, { recursive: true, force: true });
+  }
+  async unitAudio(context: string, unit: number) {
+    if (context !== this.progressive.context) throw new FrameworkError("CONFLICT", "studio.playback", "The Script audio changed.");
+    const file = this.#files.get(unit);
+    if (!file) throw new FrameworkError("VALIDATION", "studio.playback", "This audio is not available.");
+    return { mimeType: file.mimeType, bytes: await readFile(file.path) };
+  }
+  async beginProgressive() {
+    if (this.progressive.active) return;
+    if (this.job) this.idle();
+    if (!this.workspace.configuration) throw new FrameworkError("VALIDATION", "studio.workbench", "Choose a Configuration with a Voice Preset to generate speech.");
+    const method = this.progressive.method;
+    if (method === "run") throw new FrameworkError("VALIDATION", "studio.workbench", "Complete run generates through Generate, not a progressive stream.");
+    const context = this.progressive.context, generation = ++this.#generation;
+    if (!this.#audioDir) { await removeStalePlayback(); this.#audioDir = await mkdtemp(join(tmpdir(), `voxspindle-playback-${process.pid}-`)); }
+    if (context !== this.progressive.context || generation !== this.#generation) return;
+    const stream = this.workspace.scripts.stream(this.script, { segmentation: method, order: "completion",
+      concurrency: 2, buffer: 2, onProgress: (progress) => {
+        if (context !== this.progressive.context || generation !== this.#generation) return;
+        const states = this.#stream?.snapshot().units;
+        this.progressive = { ...this.progressive, generated: Math.max(progress.completed, this.progressive.units.filter((unit) => unit.ready).length), generating: progress.units.active,
+          failed: progress.failed, reused: progress.units.cached, units: this.progressive.units.map((unit) => {
+            const status = states?.[unit.unit];
+            return { ...unit, state: status?.state ?? unit.state, error: status?.error ? this.#clean(status.error.message) : unit.error };
+          }) }; this.#changed();
+      } });
+    this.#stream = stream;
+    this.progressive = { ...this.progressive, active: true, outcome: "running", reused: 0, error: null }; this.#changed();
+    void (async () => {
+      try {
+        const manifest = await stream.manifest;
+        if (context !== this.progressive.context || generation !== this.#generation) return;
+        const units = manifest.units.map((item) => {
+          const previous = this.progressive.units[item.unit];
+          return { unit: item.unit, key: item.key, state: stream.snapshot().units[item.unit]?.state ?? "waiting" as const,
+            ready: previous?.key === item.key && previous.ready === true,
+            duration: previous?.key === item.key ? previous.duration : 0, pauseMs: item.pause.ms, source: item.sourceRange ?? null,
+            text: item.text, characterId: item.characterId ?? null, error: null,
+            target: item.settings.presetId ? { presetId: item.settings.presetId } : item.settings.voiceId ? { voiceId: item.settings.voiceId } : null };
+        });
+        if (this.progressive.units.some((item, i) => item.ready && item.key !== units[i]?.key)) this.resetProgressive();
+        if (context !== this.progressive.context || generation !== this.#generation) return;
+        this.progressive = { ...this.progressive, total: units.length, units }; this.#changed();
+        for await (const item of stream) {
+          if (context !== this.progressive.context || generation !== this.#generation) break;
+          if (item.status !== "completed" || !item.bytes || item.durationSeconds === undefined) {
+            if (item.status === "failed") {
+              const reason = this.#clean(item.error?.message ?? "Audio generation failed.");
+              this.progressive = { ...this.progressive, error: reason,
+                units: this.progressive.units.map((unit) => unit.unit === item.unit ? { ...unit, state: "failed", error: reason } : unit) };
+            }
+            this.#changed(); continue;
+          }
+          const previous = this.progressive.units[item.unit];
+          if (!previous || previous.key !== item.key) continue;
+          if (!previous.ready) {
+            if (this.#audioBytes + item.bytes.byteLength > 512 * 1024 * 1024) throw new FrameworkError("IO", "studio.playback", "Temporary playback audio reached the 512 MiB limit.");
+            const path = join(this.#audioDir!, String(item.unit));
+            await writeFile(path, item.bytes, { flag: "w", mode: 0o600 });
+            if (context !== this.progressive.context || generation !== this.#generation) break;
+            this.#files.set(item.unit, { path, mimeType: item.mimeType ?? "audio/wav" });
+            this.#audioBytes += item.bytes.byteLength;
+          }
+          const units = this.progressive.units.map((unit, index) => index === item.unit
+            ? { ...unit, ready: true, duration: item.durationSeconds! } : unit);
+          this.progressive = { ...this.progressive, units, generated: Math.max(this.progressive.generated, units.filter((unit) => unit.ready).length) }; this.#changed();
+        }
+        const summary = await stream.done;
+        if (context !== this.progressive.context || generation !== this.#generation) return;
+        this.progressive = { ...this.progressive, active: false, generating: 0, reused: summary.units.cached,
+          outcome: summary.status === "completed" ? "completed" : "failed",
+          error: this.progressive.error ?? (summary.status === "completed" ? null : this.#clean(summary.error?.message ?? "Some audio could not be generated.")) };
+      } catch (cause) {
+        if (context !== this.progressive.context || generation !== this.#generation) return;
+        stream.cancel();
+        this.progressive = { ...this.progressive, active: false, generating: 0, outcome: "failed",
+          error: this.#clean(cause instanceof Error ? cause.message : "Audio generation failed.") };
+      } finally { if (this.#stream === stream) this.#stream = undefined; this.#changed(); }
+    })();
+  }
   start(kind: "analyse" | "generate" | "regenerate", work: (signal: AbortSignal, progress: (event: DirectorProgress) => void, owned: () => boolean) => Promise<void>) {
     this.idle(); const controller = new AbortController(); this.#controller = controller;
     const opening = this.opening;
@@ -110,6 +238,14 @@ export class Workbench {
   async action(action: WorkbenchAction, data: Record<string, any>) {
     const vox = this.vox; const script = this.script; const workspace = this.workspace;
     if (action === "cancel") { this.cancel(); this.#changed(); return; }
+    if (action === "streamStop") { this.stopProgressive(); return; }
+    if (action === "method") {
+      if (data.method === this.progressive.method) return;
+      // The new method replaces the Script generation context: an obsolete complete run is cancelled and its late result rejected.
+      if (this.job && this.job.kind !== "analyse") this.cancel(true);
+      this.resetProgressive(data.method); return;
+    }
+    if (action === "stream") { await this.beginProgressive(); return; }
     this.idle();
     switch (action) {
       case "text": {
@@ -129,11 +265,11 @@ export class Workbench {
       case "pause": this.mutate(vox.scripts.pause(script, data.at, data.ms)); break;
       case "undo": case "redo": {
         const from = action === "undo" ? this.undo : this.redo, to = action === "undo" ? this.redo : this.undo;
-        const next = from.pop(); if (next) { to.push(script); this.script = { ...next, revision: script.revision }; this.run = undefined; this.plan = undefined; this.proposal = null; } break;
+        const next = from.pop(); if (next) { this.resetProgressive(); to.push(script); this.script = { ...next, revision: script.revision }; this.run = undefined; this.plan = undefined; this.proposal = null; } break;
       }
-      case "new": this.script = vox.scripts.create({ text: "", name: "Untitled Script", ...(script.narrator && { narrator: script.narrator }) });
+      case "new": this.resetProgressive(); this.script = vox.scripts.create({ text: "", name: "Untitled Script", ...(script.narrator && { narrator: script.narrator }) });
         this.baseline = JSON.stringify(this.script); this.opening = randomUUID(); this.undo = []; this.redo = []; this.run = undefined; this.plan = undefined; this.proposal = null; break;
-      case "open": this.script = await workspace.scripts.get(data.id); this.baseline = JSON.stringify(this.script);
+      case "open": this.resetProgressive(); this.script = await workspace.scripts.get(data.id); this.baseline = JSON.stringify(this.script);
         this.opening = randomUUID(); this.undo = []; this.redo = []; this.run = undefined; this.plan = undefined; this.proposal = null; break;
       case "openRun": this.run = await workspace.runs.get(data.id); this.error = null; this.failed = null; break;
       case "deleteRun": await workspace.runs.delete(data.id); if (this.run?.id === data.id) this.run = undefined; await this.refresh(); break;
@@ -155,6 +291,7 @@ export class Workbench {
         }); break;
       }
       case "analyse": {
+        this.resetProgressive();
         this.start("analyse", async (signal, onProgress) => {
           const plan = await workspace.director.plan({ text: script.source.text, omissions: data.omissions === true, proposeContext: true, signal, onProgress });
           if (signal.aborted) return;
@@ -165,6 +302,7 @@ export class Workbench {
         }); break;
       }
       case "apply": {
+        this.resetProgressive();
         if (!this.plan) break;
         const result = await workspace.director.apply(this.plan, { characters: data.characters, assignVoices: true });
         this.plan = result.plan;
@@ -172,7 +310,7 @@ export class Workbench {
         this.undo.push(script); this.redo = []; this.script = arranged.script; this.run = undefined;
         this.notices = arranged.skipped.map((item) => item.reason); await this.refresh(); break;
       }
-      case "cast": await workspace.characters.update(data.id, { voice: data.target }); this.run = undefined; await this.refresh(); break;
+      case "cast": this.resetProgressive(); await workspace.characters.update(data.id, { voice: data.target }); this.run = undefined; await this.refresh(); break;
       case "resolve": {
         if (!this.plan) break;
         this.plan = workspace.director.revise(this.plan, { characters: [{ ref: data.ref, ...(data.characterId ? { characterId: data.characterId } : {}), ...(data.target ? { voice: data.target } : {}) }] }); break;
@@ -221,7 +359,7 @@ export class Workbench {
           ? this.workspace.configuration?.presets.get(item.voice.assignment.presetId)?.name ?? item.voice.assignment.presetId
           : this.workspace.configuration?.voices.get(item.voice.assignment.voiceId)?.name ?? item.voice.assignment.voiceId,
       } : null, issues: item.issues.map((issue) => this.#clean(issue.message)) })) } : null,
-      job: this.job, error: this.error, failed: this.failed, notices: this.notices, narratorNeeded: this.#narratorNeeded(),
+      job: this.job, error: this.error, failed: this.failed, notices: this.notices, progressive: this.progressive, narratorNeeded: this.#narratorNeeded(),
       run: run ? { matchesScript, id: run.id, name: run.name, updatedAt: run.updatedAt, status: run.status, saved: run.saved, output: !!run.output, duration: run.output?.durationSeconds ?? 0,
         parts: run.segments.filter((item) => item.audio).map((item) => ({ id: item.id, text: run.plan.segments.find((segment) => segment.id === item.id)?.text ?? "" })),
         completed: run.segments.filter((item) => item.status === "completed").length, total: run.segments.length,

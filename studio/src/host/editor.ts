@@ -53,6 +53,8 @@ export function withoutPaths(message: string): string {
     .replace(/(?<![:/\w.])(?:\/[^/\s"'`]+)+\/([^/\s"'`]+)/g, "$1");
 }
 
+/** Director Casting Preview sample (Human-specified). */
+const castingSample = "使用这一个声线播放。";
 function asFailure(cause: unknown): Response {
   if (cause instanceof FrameworkError) {
     const code = errorCodes.includes(cause.code as ErrorCode) ? cause.code as ErrorCode : "INTERNAL";
@@ -428,7 +430,7 @@ export function createEditorHost(input: {
     if (project) project.lab = undefined;
     if (project?.workspace !== workbench?.workspace) void project?.workspace?.close().catch(() => { /* already closed with the Library */ });
     workbench?.cancel(true);
-    if (workbench) { void workbench.workspace.close().catch(() => {}); workbench = new Workbench(library!, changed, withoutPaths); }
+    if (workbench) { void workbench.dispose().catch(() => {}); void workbench.workspace.close().catch(() => {}); workbench = new Workbench(library!, changed, withoutPaths); }
     project?.configuration.close();
     project = undefined;
   }
@@ -762,6 +764,8 @@ export function createEditorHost(input: {
 
   async function handle(request: Exclude<Request, { op: "connect" }>, owner: string): Promise<Response> {
     const vox = library!;
+    if (["saveService", "deleteService", "saveVoice", "deleteVoice", "savePreset", "deletePreset", "updateDefaults",
+      "saveModule", "updateDirector", "saveAttribute", "deleteAttribute", "labSave", "saveCharacter", "deleteCharacter"].includes(request.op)) workbench.resetProgressive();
     switch (request.op) {
       case "workbench": {
         active();
@@ -818,6 +822,29 @@ export function createEditorHost(input: {
         if (request.opening !== workbench.opening || request.run !== workbench.run?.id) throw new StaleResult();
         await saveWithConfirmation(owner, (overwrite) => vox.audio.save({ bytes: audio.bytes! }, join(folder, withExtension(request.fileName, "wav")), { overwrite }), "Replace existing audio export?");
         return ok(owner, { kind: "saved", label: request.fileName });
+      }
+      case "workbenchUnitAudio": {
+        active();
+        if (request.opening !== workbench.opening) throw new StaleResult();
+        const audio = await workbench.unitAudio(request.context, request.unit);
+        if (request.opening !== workbench.opening || request.context !== workbench.progressive.context) throw new StaleResult();
+        return ok(owner, { kind: "audio", mimeType: audio.mimeType, data: Buffer.from(audio.bytes).toString("base64") });
+      }
+      case "castingPreview": {
+        // Director Casting: a short standard sample with the Preset's effective settings (model, voice, instructions,
+        // reference). The Script Workspace's SDK speech cache keys it by those settings and the text, so a repeat, or
+        // another Character with an equivalent Preset, reuses the audio. Nothing is applied, cast or saved.
+        const session = active();
+        const store = workbench.workspace.cache;
+        const stream = session.configuration.speech.stream({ presetId: request.presetId, text: castingSample, segmentation: "none", priority: "realtime", store });
+        let audio;
+        try { audio = await stream.assemble(); } catch (cause) {
+          const reason = stream.snapshot().units[0]?.error;
+          throw reason ? new FrameworkError(reason.code, "studio.castingPreview", reason.message) : cause;
+        }
+        const summary = await stream.done;
+        still(session);
+        return ok(owner, { kind: "audio", mimeType: audio.mimeType, data: Buffer.from(audio.bytes).toString("base64"), cached: summary.units.cached > 0 });
       }
       case "snapshot": return ok(owner);
       case "refreshDecoders": decoders = decoderView(await vox.audio.decoders()); changed(); return ok(owner);
@@ -1286,6 +1313,7 @@ export function createEditorHost(input: {
       session = undefined;
       for (const take of takes) take.controller?.abort();
         workbench?.cancel(true);
+        await workbench?.dispose();
       try { await ready; } catch { return true; }
       await Promise.allSettled(takes.map((take) => take.done));
       project?.configuration.close();

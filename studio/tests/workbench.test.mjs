@@ -3,13 +3,15 @@ import { test } from "node:test";
 import { mkdtemp, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { createVoxSpindle } from "@voxspindle/library";
 import { createEditorHost } from "../src/host/editor.ts";
 import { createProjectIndex } from "../src/host/projects.ts";
-import { actorColor, documentSpans, fragments } from "../src/renderer/annotations.ts";
-import { startFakeSpeechServer } from "../../library/tests/fixtures/fake-speech-server.mjs";
+import { actorColor, documentSpans, fragments, readableWeight } from "../src/renderer/annotations.ts";
+import { startFakeSpeechServer, wav } from "../../library/tests/fixtures/fake-speech-server.mjs";
 import { scriptedDirector } from "../../library/tests/fixtures/fake-director.mjs";
 import { version } from "../src/bridge/protocol.ts";
+import { neighbours, timeline } from "../src/renderer/playback.ts";
 
 async function setup(t) {
   const folder = await mkdtemp(join(tmpdir(), "vox-workbench-"));
@@ -148,6 +150,169 @@ test("manual speech has no LLM, first save retains actual audio, Project switchi
   assert.equal((await call("snapshot")).snapshot.project.workspace.runs.length, 0);
   await call("closeProject", { discard: true });
   const refused = await act("generate"); assert.equal(refused.error.code, "VALIDATION");
+});
+
+test("progressive stream retains a playable prefix through stop, reuse and method replacement", async (t) => {
+  const { vox, folder, call, wb, act } = await setup(t);
+  const server = await startFakeSpeechServer({ model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" }); t.after(() => server.close());
+  const config = vox.configurations.create({ name: "Progressive" });
+  config.services.create({ id: "tts", name: "TTS", kind: "tts", implementation: "openai-speech", endpoint: server.endpoint,
+    model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" });
+  config.voices.create({ id: "voice", name: "Voice", serviceId: "tts", source: { type: "native", speaker: "Serena" } });
+  config.presets.create({ id: "narrator", name: "Narrator", voiceId: "voice" });
+  await config.save(join(folder, "config.vox"), { overwrite: true });
+  await call("openProject", { discard: false });
+  await act("text", { text: "The first sentence is available soon. The second sentence arrives later. The third sentence follows at the end." });
+  await act("update", { narrator: { presetId: "narrator" } });
+  server.state.mode = "slow"; server.state.delayMs = 80;
+  assert((await act("stream")).ok);
+  let current;
+  for (let i = 0; i < 300; i++) {
+    current = await wb();
+    if (current.progressive.units.some((unit) => unit.ready)) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert(current.progressive.units.some((unit) => unit.ready), JSON.stringify(current.progressive));
+  const ready = current.progressive.units.find((unit) => unit.ready);
+  const context = current.progressive.context;
+  const playable = await call("workbenchUnitAudio", { opening: current.opening, context, unit: ready.unit });
+  assert.equal(playable.result.kind, "audio"); assert(playable.result.data.length > 0);
+  await act("streamStop");
+  assert.equal((await wb()).progressive.active, false);
+  assert.equal((await call("workbenchUnitAudio", { opening: current.opening, context, unit: ready.unit })).result.data, playable.result.data);
+  await act("stream");
+  assert.equal((await wb()).progressive.context, context, "compatible restart retains its playback context");
+  for (let i = 0; i < 300 && (await wb()).progressive.active; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert((await wb()).progressive.reused >= 1, "a compatible restart reports the SDK cache reuse instead of a silent no-op");
+  await act("method", { method: "paragraph" });
+  const replaced = await wb();
+  assert.notEqual(replaced.progressive.context, context); assert.equal(replaced.progressive.total, 0);
+  assert.equal((await call("workbenchUnitAudio", { opening: current.opening, context, unit: ready.unit })).ok, false);
+  const paragraph = (await wb()).progressive.context;
+  await act("method", { method: "run" });
+  const run = await wb();
+  assert.equal(run.progressive.method, "run"); assert.notEqual(run.progressive.context, paragraph);
+  const refused = await act("stream");
+  assert.equal(refused.error.code, "VALIDATION", "Complete run is not a progressive stream");
+  assert.equal((await wb()).progressive.active, false);
+  assert.equal((await act("method", { method: "whole" })).error.code, "VALIDATION");
+});
+
+test("changing method during a complete run cancels it, rejects its late result and keeps the previous run", async (t) => {
+  const { vox, folder, call, wb, act } = await setup(t);
+  const server = await startFakeSpeechServer({ model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" }); t.after(() => server.close());
+  const config = vox.configurations.create({ name: "Method change" });
+  config.services.create({ id: "tts", name: "TTS", kind: "tts", implementation: "openai-speech", endpoint: server.endpoint,
+    model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" });
+  config.voices.create({ id: "voice", name: "Voice", serviceId: "tts", source: { type: "native", speaker: "Serena" } });
+  config.presets.create({ id: "narrator", name: "Narrator", voiceId: "voice" });
+  await config.save(join(folder, "config.vox"), { overwrite: true });
+  await call("openProject", { discard: false });
+  await act("text", { text: "The first sentence is available soon. The second sentence arrives later." });
+  await act("update", { narrator: { presetId: "narrator" } });
+  await act("method", { method: "run" });
+  await act("generate");
+  for (let i = 0; i < 300 && (await wb()).job; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  const previous = (await wb()).run;
+  assert(previous?.output, "complete run finished");
+  server.state.mode = "slow"; server.state.delayMs = 300;
+  await act("regenerate");
+  assert.equal((await wb()).job?.kind, "regenerate");
+  const context = (await wb()).progressive.context;
+  assert((await act("method", { method: "sentence" })).ok);
+  const changed = await wb();
+  assert.equal(changed.job, null, "the obsolete generation is cancelled at once");
+  assert.equal(changed.progressive.method, "sentence"); assert.notEqual(changed.progressive.context, context);
+  assert.equal(changed.progressive.active, false, "no new inference starts");
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  const late = await wb();
+  assert.equal(late.job, null); assert.equal(late.error, null);
+  assert.equal(late.run?.id, previous.id, "the cancelled run never replaces the previous run");
+  assert.equal(late.run?.updatedAt, previous.updatedAt);
+});
+
+test("Global Player timeline and unit navigation use only contiguous ready units and actual boundaries", () => {
+  const unit = (index, ready, state = ready ? "completed" : "active") => ({ unit: index, key: `k${index}`, state, ready, duration: 2, pauseMs: 500,
+    source: { start: index * 10, end: index * 10 + 9, ranges: [{ start: index * 10, end: index * 10 + 9 }] } });
+  const units = [unit(0, true), unit(1, true), unit(2, false), unit(3, true)];
+  const { parts, duration } = timeline(units);
+  assert.deepEqual(parts.map((part) => part.unit), [0, 1], "a ready unit behind a gap is not on the timeline");
+  assert.equal(duration, 5); assert.deepEqual(parts[1], { unit: 1, start: 2.5, audioEnd: 4.5, end: 5 });
+  assert.deepEqual(neighbours(units, parts, 0, 0.2), { index: 0, previous: 0, next: 2.5, blocked: undefined });
+  assert.equal(neighbours(units, parts, 1, 2.9).previous, 0, "early in a unit, Previous goes to the unit before");
+  assert.equal(neighbours(units, parts, 1, 4.2).previous, 2.5, "later in a unit, Previous restarts it");
+  assert.deepEqual(neighbours(units, parts, 1, 3).next, undefined);
+  assert.equal(neighbours(units, parts, 1, 3).blocked, "pending", "the next unit is still generating");
+  units[2] = unit(2, false, "failed");
+  assert.equal(neighbours(units, parts, 1, 3).blocked, "failed", "a failed required unit is reported, not skipped");
+  assert.equal(neighbours(units.slice(0, 2), parts, 1, 3).blocked, undefined, "the last unit has no next");
+  assert.equal(neighbours(units, parts, 7, 0).index, -1);
+});
+
+test("out-of-order progressive completion exposes only an ordered playable prefix", async (t) => {
+  const server = createServer(async (request, response) => {
+    const chunks = []; for await (const chunk of request) chunks.push(chunk);
+    const input = JSON.parse(Buffer.concat(chunks).toString()).input;
+    await new Promise((resolve) => setTimeout(resolve, input.includes("first") ? 350 : 20));
+    response.writeHead(200, { "content-type": "audio/wav" }); response.end(wav(24000));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { vox, folder, wb, act, call } = await setup(t);
+  const config = vox.configurations.create({ name: "Out of order" });
+  config.services.create({ id: "tts", name: "TTS", kind: "tts", implementation: "openai-speech",
+    endpoint: `http://127.0.0.1:${server.address().port}/v1`, model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" });
+  config.voices.create({ id: "voice", name: "Voice", serviceId: "tts", source: { type: "native", speaker: "Serena" } });
+  config.presets.create({ id: "narrator", name: "Narrator", voiceId: "voice" });
+  await config.save(join(folder, "config.vox"), { overwrite: true });
+  await call("openProject", { discard: false });
+  await act("text", { text: "The first sentence takes longer to synthesize. The second sentence finishes quickly." });
+  await act("update", { narrator: { presetId: "narrator" } });
+  await act("stream");
+  let observed = false;
+  for (let i = 0; i < 50; i++) {
+    const state = (await wb()).progressive;
+    if (state.units[1]?.ready && !state.units[0]?.ready) { observed = true; break; }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert(observed, "the later unit arrived first and cannot extend the contiguous timeline");
+  for (let i = 0; i < 50 && (await wb()).progressive.active; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert((await wb()).progressive.units.every((unit) => unit.ready));
+});
+
+test("progressive failure keeps earlier audio available and reports the gap", async (t) => {
+  const { vox, folder, wb, act, call } = await setup(t);
+  const server = await startFakeSpeechServer({ model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" }); t.after(() => server.close());
+  server.state.failInputs = ["second"];
+  const config = vox.configurations.create({ name: "Failure" });
+  config.services.create({ id: "tts", name: "TTS", kind: "tts", implementation: "openai-speech", endpoint: server.endpoint,
+    model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" });
+  config.voices.create({ id: "voice", name: "Voice", serviceId: "tts", source: { type: "native", speaker: "Serena" } });
+  config.presets.create({ id: "narrator", name: "Narrator", voiceId: "voice" });
+  await config.save(join(folder, "config.vox"), { overwrite: true });
+  await call("openProject", { discard: false });
+  await act("text", { text: "The first sentence produces audio normally. The second sentence fails deliberately. The third sentence may succeed later." });
+  await act("update", { narrator: { presetId: "narrator" } });
+  await act("stream");
+  for (let i = 0; i < 100 && (await wb()).progressive.active; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  const state = (await wb()).progressive;
+  assert.equal(state.outcome, "failed"); assert(state.failed > 0); assert(state.error);
+  assert.equal(state.units[0].ready, true); assert.equal(state.units[1].ready, false);
+  assert.equal((await call("workbenchUnitAudio", { opening: (await wb()).opening, context: state.context, unit: 0 })).result.kind, "audio");
+  // S2: each unit carries the SDK's prepared text, speaker and its own failure reason for Chunk Navigation and the Editor.
+  assert.equal(state.units[1].text, "The second sentence fails deliberately.");
+  assert.deepEqual(state.units[0].target, { presetId: "narrator" }); assert.equal(state.units[0].characterId, null);
+  assert.equal(state.units[1].state, "failed"); assert(state.units[1].error, JSON.stringify(state.units[1]));
+  assert.equal(state.units[0].error, null);
+  const source = (await wb()).script.source.text;
+  assert.deepEqual(state.units[1].source.ranges.map((range) => source.slice(range.start, range.end)), ["The second sentence fails deliberately."]);
+});
+
+test("S2 Chunk Navigation weight counts readable characters only", () => {
+  assert.equal(readableWeight("Hello, world."), 10);
+  assert.equal(readableWeight("你好😀。"), 3);
+  assert.equal(readableWeight("……"), 0); assert.equal(readableWeight("......"), 0); assert.equal(readableWeight("  \n "), 0);
+  assert.equal(readableWeight("第2页"), 3);
 });
 
 test("M10 partial run: completed parts are kept, failed parts are listed, Retry generates only the failed parts", async (t) => {
@@ -305,4 +470,47 @@ test("M10 follow-up: Director analyses a Script without a narrator; generation f
   assert.equal(current.failed, "analyse");
   await act("generate"); current = await wait();
   assert.deepEqual([current.error, current.failed, current.run.output], [null, null, true]);
+});
+
+test("Director Casting Preview speaks the standard sample through the SDK speech cache and changes nothing", async (t) => {
+  const { vox, folder, call } = await setup(t);
+  const custom = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", base = "Qwen/Qwen3-TTS-12Hz-1.7B-Base";
+  const server = await startFakeSpeechServer({ models: [custom, base] }); t.after(() => server.close());
+  const config = vox.configurations.create({ name: "Casting" });
+  config.services.create({ id: "tts", name: "TTS", kind: "tts", implementation: "openai-speech", endpoint: server.endpoint, model: custom });
+  config.services.create({ id: "offline", name: "Offline", kind: "tts", implementation: "openai-speech", endpoint: "http://127.0.0.1:9/v1", model: custom, timeoutMs: 2000 });
+  config.voices.create({ id: "serena", name: "Serena", serviceId: "tts", source: { type: "native", speaker: "Serena" } });
+  config.voices.create({ id: "clone", name: "Clone", serviceId: "tts", model: base, source: { type: "reference", audio: wav(96000), transcript: "这是一段参考录音。" } });
+  config.voices.create({ id: "away", name: "Away", serviceId: "offline", source: { type: "native", speaker: "Ryan" } });
+  config.presets.create({ id: "lin", name: "林", voiceId: "serena" });
+  config.presets.create({ id: "chen", name: "陈", voiceId: "serena" }); // the same effective settings under another Preset
+  config.presets.create({ id: "cloned", name: "Cloned", voiceId: "clone", parameters: { language: "Chinese" } });
+  config.presets.create({ id: "broken", name: "Broken", voiceId: "away" });
+  await config.save(join(folder, "config.vox"), { overwrite: true });
+  await call("openProject", { discard: false });
+  const before = (await call("snapshot")).snapshot;
+  const first = await call("castingPreview", { presetId: "lin" });
+  assert.equal(first.result.kind, "audio"); assert.equal(first.result.cached, false);
+  assert.equal(Buffer.from(first.result.data, "base64").subarray(0, 4).toString(), "RIFF");
+  const sent = server.speechRequests().at(-1).body;
+  assert.deepEqual([sent.input, sent.voice, sent.model], ["使用这一个声线播放。", "Serena", custom]);
+  const requests = server.speechRequests().length;
+  assert.equal((await call("castingPreview", { presetId: "lin" })).result.cached, true, "a repeat reuses the SDK speech cache");
+  assert.equal((await call("castingPreview", { presetId: "chen" })).result.cached, true, "an equivalent Preset shares the cached audio");
+  assert.equal(server.speechRequests().length, requests);
+  const cloned = await call("castingPreview", { presetId: "cloned" });
+  assert.equal(cloned.result.cached, false);
+  const reference = server.speechRequests().at(-1).body;
+  assert.deepEqual([reference.model, reference.ref_text, reference.input, reference.voice], [base, "这是一段参考录音。", "使用这一个声线播放。", undefined]);
+  assert(reference.ref_audio, "the reference Preset sends its reference audio");
+  const failed = await call("castingPreview", { presetId: "broken" });
+  assert.equal(failed.ok, false); assert(failed.error.message, JSON.stringify(failed.error));
+  const after = (await call("snapshot")).snapshot;
+  assert.deepEqual(after.project.document, before.project.document, "previewing changes no configuration");
+  assert.equal(after.project.dirty, before.project.dirty);
+  assert.deepEqual(after.workbench.characters, before.workbench.characters, "previewing casts nothing");
+  // A configuration change gives a new identity: the next preview is generated with the new instructions.
+  await call("savePreset", { originalId: "lin", preset: { id: "lin", name: "林", voiceId: "serena", prompt: "温柔地说。" } });
+  assert.equal((await call("castingPreview", { presetId: "lin" })).result.cached, false);
+  assert.equal(server.speechRequests().at(-1).body.instructions, "温柔地说。");
 });

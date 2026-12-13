@@ -5,7 +5,7 @@
 export const version = 7;
 
 export const operations = [
-  "workbench", "workbenchSave", "workbenchWorkspace", "workbenchAudio", "workbenchExport",
+  "workbench", "workbenchSave", "workbenchWorkspace", "workbenchAudio", "workbenchExport", "workbenchUnitAudio",
   "connect", "snapshot", "subscribe", "unsubscribe", "disconnect",
   // Project lifecycle (M3)
   "newProject", "openProject", "openRecent", "unlockProject", "importProject", "closeProject",
@@ -22,7 +22,7 @@ export const operations = [
   "saveAttribute", "deleteAttribute", "reorderAttributes",
   "saveModule", "updateDirector", "retirePromptTemplates",
   // Audio preview
-  "generate", "cancelGeneration", "audioData", "exportAudio",
+  "generate", "cancelGeneration", "audioData", "exportAudio", "castingPreview",
   // Workspace runtime (M5): a caller-chosen folder opened with the current project configuration
   "workspaceCreate", "workspaceOpen", "workspaceClose", "saveCharacter", "deleteCharacter", "saveTake", "generationAudio",
   "deleteGeneration", "revealGeneration",
@@ -50,6 +50,7 @@ export type Request =
   | Session & { op: "workbenchSave"; opening: string; create: boolean; decisions: Draft }
   | Session & { op: "workbenchWorkspace"; create: boolean }
   | Session & { op: "workbenchAudio"; opening: string; run: string; segmentId: string | null }
+  | Session & { op: "workbenchUnitAudio"; opening: string; context: string; unit: number }
   | Session & { op: "workbenchExport"; opening: string; run: string; fileName: string }
   | Session & { op: "snapshot" | "subscribe" | "unsubscribe" | "disconnect" | "cancelGeneration" | "refreshProjects" | "refreshDecoders" |
       "labOpen" | "labClear" | "workspaceOpen" | "workspaceClose" | "retirePromptTemplates" }
@@ -82,6 +83,8 @@ export type Request =
   | Session & { op: "saveModule"; module: string; binding: Draft | null }
   | Session & { op: "updateDirector"; changes: Draft }
   | Session & { op: "generate"; target: PreviewTarget; text: string; label: string }
+  /** Director Casting: the standard sample spoken with a Preset, through the SDK speech cache of the Script's Workspace. */
+  | Session & { op: "castingPreview"; presetId: string }
   | Session & { op: "checkSpeech"; target: PreviewTarget }
   | Session & { op: "discoverService"; id: string }
   /** Provider detection (read-only): for a saved service (`id`, its own endpoint and credential) or an endpoint being edited. */
@@ -311,8 +314,22 @@ export interface ScriptView {
   pacing: { paragraphMs?: number; speakerMs?: number; sentenceMs?: number; technicalMs?: number };
 }
 interface ScriptSummary { id: string; name: string; text: string; problem?: string }
-export const workbenchActions = ["text", "update", "assign", "clear", "omit", "restore", "pause", "undo", "redo", "new", "open", "delete", "generate", "regenerate", "analyse", "apply", "cast", "resolve", "context", "proposal", "dismiss", "openRun", "deleteRun", "cancel"] as const;
+export const workbenchActions = ["text", "update", "assign", "clear", "omit", "restore", "pause", "undo", "redo", "new", "open", "delete", "stream", "streamStop", "method", "generate", "regenerate", "analyse", "apply", "cast", "resolve", "context", "proposal", "dismiss", "openRun", "deleteRun", "cancel"] as const;
 export type WorkbenchAction = typeof workbenchActions[number];
+export interface ProgressiveView {
+  /** SDK segmentation for progressive generation, or `run`: the existing complete-run workflow (no stream). */
+  context: string; method: "sentence" | "paragraph" | "technical" | "run"; active: boolean;
+  outcome: "idle" | "running" | "completed" | "stopped" | "failed";
+  total: number; generated: number; generating: number; failed: number; error: string | null;
+  /** Units of the latest stream that the SDK served from its speech cache instead of a new service request. */
+  reused: number;
+  /** Ordered SDK units. Only ready units have a playable audio reference on the Host. */
+  units: { unit: number; key: string; state: "waiting" | "queued" | "active" | "completed" | "failed" | "cancelled";
+    ready: boolean; duration: number; pauseMs: number;
+    source: { start: number; end: number; ranges: { start: number; end: number }[] } | null;
+    /** (S2) The exact text the SDK sends to the service, its Character, the Preset or Voice that speaks it, and why it failed. */
+    text: string; characterId: string | null; target: { presetId: string } | { voiceId: string } | null; error: string | null }[];
+}
 export interface WorkbenchView {
   opening: string; script: ScriptView; dirty: boolean; undo: boolean; redo: boolean;
   workspace: { id: string; name: string } | null; scripts: ScriptSummary[]; runs: { id: string; name: string; text: string; problem?: string }[];
@@ -326,6 +343,7 @@ export interface WorkbenchView {
   /** (M10 follow-up) The job whose failure `error` reports; `null` for no error or an error of another action. */
   failed: "analyse" | "generate" | "regenerate" | null;
   notices: string[];
+  progressive: ProgressiveView;
   /** (M10 follow-up) Some text has no actor and the Script has no default narrator: generation needs one; analysis does not. */
   narratorNeeded: boolean;
   run: { matchesScript: boolean; id: string; name: string; updatedAt: string; status: string; saved: boolean; output: boolean; duration: number; parts: { id: string; text: string }[]; completed: number; total: number;
@@ -356,7 +374,7 @@ export type Result =
   | { kind: "none" }
   | { kind: "test"; available: boolean; diagnostics: string[]; elapsedMs: number }
   | { kind: "models"; models: string[] }
-  | { kind: "audio"; mimeType: string; data: string }
+  | { kind: "audio"; mimeType: string; data: string; /** `castingPreview`: served from the SDK speech cache. */ cached?: boolean }
   | { kind: "saved"; label: string }
   | { kind: "created"; id: string }
   | { kind: "readiness"; readiness: ReadinessView; settings: Record<string, unknown> | null }
@@ -427,6 +445,7 @@ const fields: Record<Exclude<Operation, "connect">, Record<string, (value: unkno
   workbenchSave: { opening: token, create: flag, decisions: draft },
   workbenchWorkspace: { create: flag },
   workbenchAudio: { opening: token, run: runId, segmentId: nullable(segmentId) },
+  workbenchUnitAudio: { opening: token, context: token, unit: (value) => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) < 1_000_000 },
   workbenchExport: { opening: token, run: runId, fileName },
   snapshot: {}, subscribe: {}, unsubscribe: {}, disconnect: {}, cancelGeneration: {}, refreshProjects: {}, refreshDecoders: {},
   labOpen: {}, labClear: {}, workspaceOpen: {}, workspaceClose: {}, retirePromptTemplates: {},
@@ -434,6 +453,7 @@ const fields: Record<Exclude<Operation, "connect">, Record<string, (value: unkno
   saveCharacter: { character: draft, originalId: nullable(id) },
   deleteCharacter: { id }, generationAudio: { id }, deleteGeneration: { id }, revealGeneration: { id },
   saveTake: { take: token },
+  castingPreview: { presetId: id },
   speechLong: { characterId: id, text: (value) => shortText(value, maxText) && (value as string).trim().length > 0, label: (value) => shortText(value, 200) },
   runOpen: { id: runId }, runAudio: { id: runId }, runDelete: { id: runId }, runReveal: { id: runId },
   discoverService: { id },
@@ -477,12 +497,13 @@ const fields: Record<Exclude<Operation, "connect">, Record<string, (value: unkno
 function workbenchData(action: WorkbenchAction, data: Record<string, unknown>): boolean {
   const allowed: Record<WorkbenchAction, string[]> = {
     text: ["text"], update: ["name", "narrator", "pacing"], assign: ["range", "assignment"], clear: ["range"], omit: ["range"], restore: ["range"], pause: ["at", "ms"],
-    undo: [], redo: [], new: [], open: ["id"], delete: ["id"], generate: ["range"], regenerate: ["range"], analyse: ["omissions", "replaceManual"],
+    undo: [], redo: [], new: [], open: ["id"], delete: ["id"], stream: [], streamStop: [], method: ["method"], generate: ["range"], regenerate: ["range"], analyse: ["omissions", "replaceManual"],
     apply: ["characters"], cast: ["id", "target"], resolve: ["ref", "characterId", "target"], context: ["clear", "content"], proposal: ["accept", "content"], dismiss: [], openRun: ["id"], deleteRun: ["id"], cancel: [],
   };
   if (Object.keys(data).some((key) => !allowed[action].includes(key))) return false;
   const range = (value: unknown) => record(value) && Object.keys(value).length === 2 && Number.isSafeInteger(value.start) && Number.isSafeInteger(value.end);
   if (action === "text") return shortText(data.text, 200_000);
+  if (action === "method") return ["sentence", "paragraph", "technical", "run"].includes(String(data.method));
   if (["open", "delete", "openRun", "deleteRun"].includes(action)) return id(data.id);
   if (["assign", "clear", "omit", "restore"].includes(action)) return range(data.range) && (action !== "assign" || record(data.assignment));
   if (action === "generate" || action === "regenerate") return data.range === undefined || range(data.range);

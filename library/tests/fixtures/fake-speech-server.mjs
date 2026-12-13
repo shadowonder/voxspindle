@@ -45,7 +45,8 @@ function referenceProblem(encoded) {
  * Emulates the strict local Qwen3-TTS OpenAI-style server. `models` lists the loaded models; a model whose ID ends in
  * "-Base" clones from `ref_audio`/`ref_text` and refuses `voice`/`instructions`, others refuse references.
  * `mode` switches failure behavior: ok | json200 | garbage | status500 | slow | hang; `state.failInputs` fails matching inputs;
- * `state.modelsDelayMs` delays model listing (a still-running service test).
+ * `state.modelsDelayMs` delays model listing (a still-running service test); `state.speechDelay(input)` may return a
+ * delay in ms for one speech request (a deterministic slow answer that still succeeds).
  */
 export async function startFakeSpeechServer({ model = "test/model", models = [model], token, basic, openapi } = {}) {
   // `chat` controls /chat/completions: undefined echoes the last message as JSON; a string or function gives the
@@ -101,6 +102,8 @@ export async function startFakeSpeechServer({ model = "test/model", models = [mo
     }
     if (state.mode === "hang") return; // never answers; the client must time out or cancel
     if (state.mode === "slow") await new Promise((resolve) => setTimeout(resolve, state.delayMs));
+    const delay = state.speechDelay?.(input);
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     if (state.mode === "status500") return json(500, { detail: "CUDA out of memory" });
     // `failInputs`: inputs containing one of these strings fail like the real server's generic error (M10 recovery).
     if (state.failInputs?.some((part) => String(input.input).includes(part))) return json(500, { detail: "Speech generation failed" });

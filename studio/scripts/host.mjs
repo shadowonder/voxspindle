@@ -32,6 +32,8 @@ if (smoke && (!process.env.VOXSPINDLE_STUDIO_SMOKE_TTS || !process.env.VOXSPINDL
     characters: { 小姑娘: { name: "小姑娘", description: "约翰的妹妹", attributes: { gender: "female" } },
       约翰: { name: "约翰", aliases: ["哥"], attributes: { gender: "male" } } },
     directions: [[/饿了/, { emotion: "weak", intensity: "low", pace: "slow", instruction: "虚弱、小声地说。" }]] });
+  // 057: a Preset whose instructions contain “（慢）” is answered after 3 s, so a Casting Preview can be left pending.
+  fake.state.speechDelay = (input) => String(input.instructions ?? "").includes("（慢）") ? 3_000 : 0;
   fake.state.chat = async (request) => {
     const prompt = request.messages.at(-1).content;
     if (prompt.includes("（慢）")) await new Promise((resolve) => setTimeout(resolve, 5_000));
